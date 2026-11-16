@@ -70,8 +70,19 @@ export class ProveedorMoodle implements ProveedorToken {
 
         //Moodle confirma la identidad / nosotros guardamos identdada
 
-        const estudiante = await prisma.estudiante.findUnique({
-            where: { Token_Moodle: data.user_id },
+        const estudiante = await prisma.estudiante.upsert({
+            where: { Token_Moodle: data.user_id},
+            update: {
+                //Actualiza el nombre u otros datos si cambiaron en moodle
+                Nombre: data.fullname || "Estudiante Moodle",
+            },
+            create:{
+                //si no existe en bd crea aca
+                Token_Moodle: data.user_id,
+                Nombre: data.fullname || "Estudiante Moodle",
+                Consentimiento: false,
+                Consentimiento_Fecha: null,
+            },
             select: {
                 ID_Estudiante: true,
                 Nombre: true,
@@ -80,10 +91,6 @@ export class ProveedorMoodle implements ProveedorToken {
                 Consentimiento_Fecha: true,
             },
         });
-
-        if (!estudiante) {
-            throw new Error("ESTUDIANTE_NO_REGISTRADO");
-        }
         return estudiante;
     }
 }

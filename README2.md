@@ -162,3 +162,13 @@ volumes:
     -pgdata:/var/lib/postgresql
 ```
 
+### Proveedor de token
+
+`apps/api/src/lib/proveedorToken.ts` tiene dos implementaciones que se eligen desde `.env`:
+
+| `TOKEN_PROVEEDER` | Comportamiento |
+|---|---|
+| `local` | Busca el token en la tabla `Estudiante` |
+| `moodle` | Valida el token contra la API de Moodle |
+
+Mientras no tengamos el token real de Moodle, usamos `local`. Cuando esté disponible, cambia a `moodle` y completa `MOODLE_TOKEN_URL` y `MOODLE_API_KEY`.
