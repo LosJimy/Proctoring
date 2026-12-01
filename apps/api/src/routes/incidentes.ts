@@ -15,7 +15,7 @@ export async function incidentesRoutes(app: FastifyInstance) {
             duracion: z.number().optional().default(0),
             puntajeIncidente: z.number().optional().default(1),
             probabilidad: z.number().optional().default(1.0),
-            claveCliente: z.string().optional(), //identeificador del usuario, enviado por el front 
+            idEventoCliente: z.string().optional(),
         });
 
         const parsed = schema.safeParse(req.body);
@@ -23,12 +23,12 @@ export async function incidentesRoutes(app: FastifyInstance) {
             return reply.status(400).send({ error: 'Datos de incidente invalidos', detalles: parsed.error.format() });
         }
 
-        const { idCategoria, descripcion, duracion, puntajeIncidente, probabilidad, claveCliente } = parsed.data;
+        const { idCategoria, descripcion, duracion, puntajeIncidente, probabilidad, idEventoCliente } = parsed.data;
         const sesion = req.sesion!; //obtenido por authSesion
 
         try {
             //generar clave unica si el cliente no manda
-            const keyUnica = claveCliente || `inc_${sesion.ID_Sesion}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            const keyUnica = idEventoCliente || `inc_${sesion.ID_Sesion}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
             //Guardar incidente en DB
             const nuevoIncidente = await prisma.incidente.create({

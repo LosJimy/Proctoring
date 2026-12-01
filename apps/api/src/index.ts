@@ -16,8 +16,20 @@ import { incidentesRoutes } from './routes/incidentes.js';
 
 const app = Fastify({ logger: true });
 
+const origenesCors = (process.env.CORS_ORIGINS || 'http://localhost:5173')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
 await app.register(cors, {
-    origin: ['http://localhost:5173'],
+    origin: (origin, cb) => {
+        if(!origin || origenesCors.includes(origin)) {
+            cb(null, true);
+            return;
+        }
+        cb(new Error('Origen no permitido por CORS'), false);
+    },
+    credentials: true,
 });
 
 await app.register(jwt, {
