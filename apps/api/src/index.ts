@@ -13,6 +13,7 @@ import { wsSesionRoutes } from './routes/wsSesion.js';
 import { wsPanelRoutes } from './routes/wsPanel.js';
 import { evidenciaPanelRoutes } from './routes/evidenciaPanel.js';
 import { incidentesRoutes } from './routes/incidentes.js';
+import { panelSesionesRoutes } from "./routes/panelSesiones.js";
 
 const app = Fastify({ logger: true });
 
@@ -57,6 +58,7 @@ await app.register(websocket, {
 
 await app.register(evidenciaRoutes);
 await app.register(evidenciaPanelRoutes);
+await app.register(panelSesionesRoutes);
 await app.register(wsSesionRoutes);
 await app.register(wsPanelRoutes);
 await app.register(incidentesRoutes);
