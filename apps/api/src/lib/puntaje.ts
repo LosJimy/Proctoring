@@ -1,5 +1,6 @@
 import { prisma } from "./prisma.js";
-import type { Nivel_Riesgo, Sesion_Examen } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
+import type { Nivel_Riesgo } from "@prisma/client";
 
 /**
  * Umbrales de riesgo, en % del maximo posible de la prueba.
@@ -15,9 +16,9 @@ export function calcularNivel(porcentaje: number): Nivel_Riesgo {
     return 'BAJO';
 }
 
-// Devuelve las reglas de ptje act para una prueba
-export async function reglasPuntaje(idPrueba: number) {
-    return await prisma.categoria_Incidente.findMany({
+// Devuelve las reglas de puntaje activas para una prueba
+export async function reglasPuntaje(idPrueba: number, cliente: Prisma.TransactionClient = prisma) {
+    return await cliente.categoria_Incidente.findMany({
         where: { Activo: true },
         include: { reglas: { where: { Activo: true } } },
     });
@@ -34,10 +35,10 @@ export interface CategoriaActiva {
 
 /**
  * Categorias habilitadas para una prueba
- * cada una con sus regla de ptje
+ * cada una con su regla de puntaje
  */
-export async function categoriasActivas(idPrueba: number): Promise<CategoriaActiva[]> {
-    const prueba = await prisma.prueba.findUnique({
+export async function categoriasActivas(idPrueba: number, cliente: Prisma.TransactionClient = prisma): Promise<CategoriaActiva[]> {
+    const prueba = await cliente.prueba.findUnique({
         where: { ID_Prueba: idPrueba },
         select: { Categorias_Activas: true },
     });
@@ -49,7 +50,7 @@ export async function categoriasActivas(idPrueba: number): Promise<CategoriaActi
         nombres = [];
     }
 
-    const categorias = await prisma.categoria_Incidente.findMany({
+    const categorias = await cliente.categoria_Incidente.findMany({
         where: { Nombre_Categoria: { in: nombres }, Activo: true },
         include: { reglas: { where: { Activo: true } } },
     });
@@ -68,45 +69,48 @@ export async function categoriasActivas(idPrueba: number): Promise<CategoriaActi
 }
 
 /**
- * Aporte de un incidente nueevo al puntaje de us categoria.
- * 
+ * Aporte de un incidente nuevo al puntaje de su categoria.
  * - n = cuantos incidentes lleva la categoria
- * - solo cuentan a partir del minimo ej: min 3 = las 2 prim no suman
+ * - solo cuentan a partir del minimo
  * - hasta maximo ocurrencias
- * - maximo abs por categoria (Puntaje_Tope)
- * - el aporte es la DIFERENCIA contra lo sumadio (asi la suam da el tope exacto)
+ * - maximo absoluto por categoria (Puntaje_Tope)
+ * - el aporte es la diferencia contra lo ya sumado
  */
 export async function calcularAporte(
     idSesion: number,
     idCategoria: number,
-    categorias: CategoriaActiva[]
+    categorias: CategoriaActiva[],
+    cliente: Prisma.TransactionClient = prisma
 ): Promise<{
     ok: boolean;
     codigo?: string;
     aporte: number;
     categoria?: CategoriaActiva
 }> {
-    const categoria = await prisma.categoria_Incidente.findUnique({
+    const categoria = await cliente.categoria_Incidente.findUnique({
         where: { ID_Categoria: idCategoria },
         include: { reglas: { where: { Activo: true } } },
     });
-    if (!categoria) return { ok: false, aporte: 0 };
+    if (!categoria) return { ok: false, codigo: 'CATEGORIA_NO_ACTIVA', aporte: 0 };
 
     const regla = categoria.reglas[0];
-    if (!regla) return { ok: false, aporte: 0 };
+    if (!regla) return { ok: false, codigo: 'CATEGORIA_NO_ACTIVA', aporte: 0 };
+
+    // La categoria debe estar activa en la prueba.
+    const activa = categorias.some((c) => c.ID_Categoria === idCategoria);
+    if (!activa) return { ok: false, codigo: 'CATEGORIA_NO_ACTIVA', aporte: 0 };
 
     const { Minimo, Maximo, Puntaje, Puntaje_Tope } = regla;
 
-    const stats = await prisma.incidente.aggregate({
+    const stats = await cliente.incidente.aggregate({
         _count: true,
         _sum: { Puntaje_Incidente: true },
         where: { ID_Sesion: idSesion, ID_Categoria: idCategoria },
     });
 
-    const n = stats._count + 1; //total incidentes incluyendo el nuevo
+    const n = stats._count + 1;
     const sumaPrevia = stats._sum.Puntaje_Incidente ?? 0;
 
-    // A partir del minimo, cada incidente suma puntaje. Hata m[aximo ocurrencias]
     const aplicables = Math.max(0, n - Minimo + 1);
     const ocurrencias = Math.min(aplicables, Maximo);
     const totalCategoria = Math.min(ocurrencias * Puntaje, Puntaje_Tope);
@@ -126,12 +130,12 @@ export async function calcularAporte(
 }
 
 /**
- * Resumen de la sesion: total, maximo posible y nivel de riesgo
- *s
+ * Resumen de la sesion: total, maximo posible y nivel de riesgo.
  */
 export async function resumenSesion(
     idSesion: number,
-    idPrueba: number
+    idPrueba: number,
+    cliente: Prisma.TransactionClient = prisma
 ): Promise<{
     total: number;
     maximo: number;
@@ -139,11 +143,11 @@ export async function resumenSesion(
     nivel: Nivel_Riesgo
 }> {
     const [totalAgg, categorias] = await Promise.all([
-        prisma.incidente.aggregate({
+        cliente.incidente.aggregate({
             _sum: { Puntaje_Incidente: true },
             where: { ID_Sesion: idSesion },
         }),
-        categoriasActivas(idPrueba),
+        categoriasActivas(idPrueba, cliente),
     ]);
 
     const total = totalAgg._sum.Puntaje_Incidente ?? 0;

@@ -230,7 +230,7 @@ export async function wsSesionRoutes(app: FastifyInstance) {
             metadata?: Record<string, unknown>;
         }): Promise<void> {
             if (!sesion) return;
-            if (sesion.Estado !== 'INICIADA') {
+            if (sesion.Estado !== 'INICIADA' && sesion.Estado !== 'DEGRADADA') {
                 enviar(ws, { tipo: 'error', codigo: 'SESION_NO_INICIADA', clave: payload.clave });
                 return;
             }

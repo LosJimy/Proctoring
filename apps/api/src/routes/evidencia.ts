@@ -6,7 +6,7 @@ import { authSesion } from "../lib/authSesion.js";
 import { putObjet, storageKey } from "../lib/storage.js";
 
 /**
- * Retenci[on por defecto de la evidencia, en d[ias]]
+ * Retencion por defecto de la evidencia, en dias.
  */
 const DIAS_RETENCION = Number(process.env.RETENCION_DIAS || 50);
 
@@ -18,20 +18,34 @@ const CAMPOS = z.object({
 
 export async function evidenciaRoutes(app: FastifyInstance) {
     /**
-     * POST /api/evidencia/chunk
-     * (resive chunk de video de 5 seg y lo almacena en storage)
+     * FASE 4: POST /api/evidencia/chunk
+     * Exige consentimiento y, si hay Moodle_Cmid, preflight.
+     * Acepta INICIADA y DEGRADADA.
      */
     app.post('/api/evidencia/chunk', { preHandler: authSesion }, async (req, reply) => {
         const sesion = req.sesion!;
 
-        if (sesion.Estado !== 'INICIADA') {
+        if (sesion.Estado !== 'INICIADA' && sesion.Estado !== 'DEGRADADA') {
             return reply.status(409).send({
-                error: 'La sesion no esta iniciada',
-                Estado: sesion.Estado,
+                error: 'SESION_NO_INICIADA',
+                mensaje: 'La sesion no esta iniciada.',
             });
         }
 
-        //Leer el multipart: 1archivo+camposdetexto
+        if (!sesion.Consentimiento_Fecha) {
+            return reply.status(403).send({
+                error: 'CONSENTIMIENTO_REQUERIDO',
+                mensaje: 'Debes aceptar el consentimiento primero.',
+            });
+        }
+
+        if (sesion.Moodle_Cmid && !sesion.Preflight_OK_En) {
+            return reply.status(409).send({
+                error: 'PREFLIGHT_REQUERIDO',
+                mensaje: 'Debes completar la prueba previa primero.',
+            });
+        }
+
         let archivo: Buffer | null = null;
         const campos: Record<string, string> = {};
 
@@ -46,25 +60,26 @@ export async function evidenciaRoutes(app: FastifyInstance) {
         const parsed = CAMPOS.safeParse(campos);
         if (!parsed.success) {
             return reply.status(400).send({
-                error: 'Campos invalidos',
-                detalle: parsed.error.flatten().fieldErrors,
+                error: 'DATOS_INVALIDOS',
+                mensaje: 'Campos invalidos.',
             });
         }
 
         if (!archivo || archivo.length === 0) {
-            return reply.status(400).send({ error: 'Falta el archivo de video' });
+            return reply.status(400).send({
+                error: 'DATOS_INVALIDOS',
+                mensaje: 'Falta el archivo de video.',
+            });
         }
 
         const { tipoStream, indiceChunk, timestamp } = parsed.data;
         const key = storageKey(sesion.ID_Sesion, tipoStream, indiceChunk);
         const hash = crypto.createHash('sha256').update(archivo).digest('hex');
 
-        //Subir al storage (sobrrescribe si yua existe)
         await putObjet(key, archivo);
 
         const Eliminacion = new Date(Date.now() + DIAS_RETENCION * 86400_000);
 
-        //Registrar el chunk (upsert: reenvios sobrescribem)
         const grabacion = await prisma.grabacion.upsert({
             where: {
                 ID_Sesion_Tipo_Stream_Indice_Chunk: {
