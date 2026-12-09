@@ -14,6 +14,8 @@ import { wsPanelRoutes } from './routes/wsPanel.js';
 import { evidenciaPanelRoutes } from './routes/evidenciaPanel.js';
 import { incidentesRoutes } from './routes/incidentes.js';
 import { panelSesionesRoutes } from "./routes/panelSesiones.js";
+import { servicioRoutes } from './routes/servicio.js';
+import { panelCuestionariosRoutes } from './routes/panelCuestionarios.js';
 import { iniciarVigilante, detenerVigilante } from './lib/vigilante.js';
 
 // FASE 0: JWT_SECRET es obligatorio; sin valor por defecto.
@@ -39,6 +41,19 @@ if (tokenProveedor === 'moodle' || tokenProveedor === 'mixto') {
         console.error('FATAL: ICRF_TOKEN_SECRET debe ser distinta de JWT_SECRET. Abortando.');
         process.exit(1);
     }
+}
+
+// FASE 7: ICRF_SERVICE_KEY obligatoria (minimo 32 caracteres).
+const serviceKey = process.env.ICRF_SERVICE_KEY?.trim();
+if (!serviceKey || serviceKey.length < 32) {
+    console.error('FATAL: ICRF_SERVICE_KEY es obligatoria (minimo 32 caracteres). Abortando.');
+    process.exit(1);
+}
+
+// FASE 7: interruptor del legado. Default true: el panel JWT y el modo mixto siguen vivos.
+const panelLegacy = (process.env.ICRF_PANEL_LEGACY ?? 'true').toLowerCase() !== 'false';
+if (!panelLegacy) {
+    console.log('[ICRF] Panel legado desactivado (ICRF_PANEL_LEGACY=false).');
 }
 
 const app = Fastify({ logger: true });
@@ -67,7 +82,9 @@ app.get('/health', async () => {
     return { status: 'ok', timestamp: new Date().toISOString() };
 });
 
-await app.register(authRoutes);
+if (panelLegacy) {
+    await app.register(authRoutes);
+}
 
 await app.register(sesionesRoutes);
 
@@ -83,11 +100,20 @@ await app.register(websocket, {
 });
 
 await app.register(evidenciaRoutes);
-await app.register(evidenciaPanelRoutes);
-await app.register(panelSesionesRoutes);
+
+if (panelLegacy) {
+    await app.register(evidenciaPanelRoutes);
+    await app.register(panelSesionesRoutes);
+    await app.register(wsPanelRoutes);
+}
+
 await app.register(wsSesionRoutes);
-await app.register(wsPanelRoutes);
 await app.register(incidentesRoutes);
+
+// FASE 7: rutas nuevas de servicio y panel por cmid.
+await app.register(servicioRoutes);
+await app.register(panelCuestionariosRoutes);
+
 await ensureBucket();
 
 app.get('/api/db-test', async () => {
