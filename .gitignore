@@ -11,3 +11,7 @@ __pycache__/
 *.pyc
 storage/
 respaldo-*.sql
+
+.env
+**/.env
+respaldo-*.sql
