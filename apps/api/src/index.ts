@@ -14,6 +14,7 @@ import { wsPanelRoutes } from './routes/wsPanel.js';
 import { evidenciaPanelRoutes } from './routes/evidenciaPanel.js';
 import { incidentesRoutes } from './routes/incidentes.js';
 import { panelSesionesRoutes } from "./routes/panelSesiones.js";
+import { iniciarVigilante, detenerVigilante } from './lib/vigilante.js';
 
 // FASE 0: JWT_SECRET es obligatorio; sin valor por defecto.
 const jwtSecret = process.env.JWT_SECRET?.trim();
@@ -97,6 +98,7 @@ app.get('/api/db-test', async () => {
 const start = async () => {
     try {
         await app.listen({ port: Number(process.env.API_PORT) || 3000, host: '0.0.0.0' });
+        iniciarVigilante();
     } catch (err) {
         app.log.error(err);
         process.exit(1);
@@ -106,6 +108,7 @@ const start = async () => {
 start();
 
 process.on('SIGINT', async () => {
+    detenerVigilante();
     await prisma.$disconnect();
     process.exit(0);
 });

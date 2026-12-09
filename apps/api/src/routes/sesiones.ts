@@ -596,7 +596,10 @@ export async function sesionesRoutes(app: FastifyInstance) {
 
         const actualizada = await prisma.sesion_Examen.update({
             where: { ID_Sesion: sesion.ID_Sesion },
-            data: { Ultimo_Heartbeat: new Date() },
+            data: {
+                Ultimo_Heartbeat: new Date(),
+                Estado: sesion.Estado === 'DEGRADADA' ? 'INICIADA' : sesion.Estado,
+            },
         });
 
         return {
