@@ -13,7 +13,10 @@
         "db:migrate": "prisma migrate dev",
         "db:deploy": "prisma migrate deploy",
         "db:studio": "prisma studio",
-        "db:seed": "tsx src/prisma/seed.ts"
+        "db:seed": "tsx src/prisma/seed.ts",
+        "db:categorias": "tsx scripts/sembrar-categorias.ts",
+        "vincular:cuestionario": "tsx scripts/vincular-cuestionario.ts",
+        "vincular:estudiante": "tsx scripts/vincular-estudiante.ts"
     },
     "dependencies": {
         "@fastify/cors": "^10.0.1",

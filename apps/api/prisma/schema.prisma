@@ -105,6 +105,7 @@ model Estudiante {
   Token_Moodle        String    @unique
   Consentimiento      Boolean   @default(false)
   Consentimiento_Fecha DateTime?
+  Moodle_User_Id      Int?      @unique
   ID_Carrera          Int
 
   carrera     Carrera @relation(fields: [ID_Carrera], references: [ID_Carrera], onDelete: Cascade)
@@ -143,7 +144,20 @@ model Prueba {
 
   sesiones Sesion_Examen[]
 
+  cuestionarios Prueba_Cuestionario[]
   @@index([ID_Asignatura])
+}
+
+model Prueba_Cuestionario {
+  ID_Prueba_Cuestionario Int      @id @default(autoincrement())
+  Moodle_Cmid            Int      @unique
+  ID_Prueba              Int
+  Activo                 Boolean  @default(true)
+  Creado_En              DateTime @default(now())
+
+  prueba Prueba @relation(fields: [ID_Prueba], references: [ID_Prueba], onDelete: Cascade)
+
+  @@index([ID_Prueba])
 }
 
 // ============================================================
@@ -159,18 +173,33 @@ model Sesion_Examen {
   Duracion_Real Int?
   Estado        Estado_Sesion @default(PENDING)
   Nivel_Riesgo  Nivel_Riesgo  @default(BAJO)
-  Puntaje_Total Int      @default(0)
+  Puntaje_Total Float      @default(0)
   IP            String?
   User_Agent    String?
   ID_Prueba     Int
   ID_Estudiante Int
 
+  // --- Fase 1: vinculo con Moodle, consentimiento y prueba previa (todo nulo) ---
+  Moodle_User_Id            Int?
+  Moodle_Cmid               Int?
+  Moodle_Attempt_Id         Int?
+  Hora_Limite               DateTime?
+  Hora_Limite_Origen        String?
+  Ultimo_Heartbeat          DateTime?
+  Consentimiento_Fecha      DateTime?
+  Consentimiento_Texto_Hash String?
+  Dispositivos              String?   // JSON como texto
+  Preflight_OK_En           DateTime?
   prueba     Prueba @relation(fields: [ID_Prueba], references: [ID_Prueba], onDelete: Cascade)
   estudiante Estudiante @relation(fields: [ID_Estudiante], references: [ID_Estudiante], onDelete: Cascade)
 
   grabaciones Grabacion[]
   incidentes  Incidente[]
   latidos Heartbeat[]
+
+  @@unique([ID_Prueba, Moodle_Attempt_Id])
+  @@index([Estado, Token_Expira])
+  @@index([Moodle_Cmid, Moodle_User_Id])
 }
 
 model Revision_Incidente {
@@ -186,14 +215,15 @@ model Revision_Incidente {
 
 model AuditoriaAcceso {
   ID_Auditoria Int      @id @default(autoincrement())
-  ID_Usuario   Int
+  ID_Usuario   Int?
+  Moodle_User_Id Int?
   ID_Grabacion Int
   Accion       String   // visualizar | descargar
   IP           String
   User_Agent   String?
   Fecha        DateTime @default(now())
 
-  usuario Usuario @relation(fields: [ID_Usuario], references: [ID_Usuario], onDelete: Cascade)
+  usuario Usuario? @relation(fields: [ID_Usuario], references: [ID_Usuario], onDelete: Cascade)
 
   @@index([ID_Usuario, Fecha])
   @@index([ID_Grabacion])
@@ -229,7 +259,7 @@ model Grabacion {
 
 model Incidente {
   ID_Incidente      Int @id @default(autoincrement())
-  Clave_Cliente     String  @unique
+  Clave_Cliente     String
   Descripcion       String?
   Tiempo            DateTime @default(now())
   Duracion          Float
@@ -248,6 +278,8 @@ model Incidente {
   @@index([ID_Sesion, Tiempo])
   @@index([ID_Categoria])
   @@index([Tiempo])
+
+  @@unique([ID_Sesion, Clave_Cliente])
 }
 
 model Heartbeat {

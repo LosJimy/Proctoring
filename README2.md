@@ -162,3 +162,16 @@ volumes:
     -pgdata:/var/lib/postgresql
 ```
 
+## Scripts de Fase 1 (vinculo con Moodle)
+
+Todos son idempotentes y aceptan `--dry` (muestran lo que harian sin escribir). Se ejecutan desde la raiz del repo.
+Leen `DATABASE_URL` de `apps/api/.env`.
+
+- `pnpm --filter @proctoring/api db:categorias [--dry]`: crea las 7 categorias nuevas (contrato H) con su `Regla_Puntaje`
+  y las agrega a `Categorias_Activas` de todas las `Prueba`. No modifica categorias existentes (solo avisa si difieren).
+- `pnpm --filter @proctoring/api vincular:cuestionario --cmid <N> --prueba <ID_Prueba> [--dry]`: crea o actualiza el vinculo
+  `Prueba_Cuestionario` (un `cmid` apunta a una sola prueba; una prueba puede tener varios `cmid`).
+- `pnpm --filter @proctoring/api vincular:estudiante --moodle-id <N> --token <Token_Moodle> [--dry]`: asigna
+  `Estudiante.Moodle_User_Id` a un estudiante existente (se busca por `Token_Moodle`).
+
+ADVERTENCIA: `db:seed` BORRA sesiones, incidentes, pruebas y estudiantes antes de sembrar. No usarlo en una base con datos reales.

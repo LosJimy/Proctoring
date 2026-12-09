@@ -31,7 +31,12 @@ export async function registrarIncidente(
      * (pasa ucando el alumn se reconecta y reenvia lo no confirmado)
      */
     const existente = await prisma.incidente.findUnique({
-        where: { Clave_Cliente: payload.clave },
+        where: {
+            ID_Sesion_Clave_Cliente: {
+                ID_Sesion: sesion.ID_Sesion,
+                Clave_Cliente: payload.clave,
+            },
+        },
     });
 
     if (existente) {

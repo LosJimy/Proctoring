@@ -1,6 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
-
+import { CATEGORIAS_NUEVAS } from '../lib/categoriasBase.js';
 const prisma = new PrismaClient();
 
 async function main() {
@@ -148,6 +148,8 @@ async function main() {
             puntaje: 14,
             tope: 56,
         },
+        // Fase 1 (contrato H): categorias nuevas del navegador
+        ...CATEGORIAS_NUEVAS,
     ];
 
     for (const cat of categorias) {
@@ -239,5 +241,3 @@ main()
         await prisma.$disconnect();
         process.exit(1);
     });
-
-
