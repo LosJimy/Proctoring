@@ -250,9 +250,7 @@ export async function wsSesionRoutes(app: FastifyInstance) {
                 clave: payload.clave,
                 ID_Incidente: resultado.ID_Incidente,
                 duplicado: resultado.duplicado,
-                puntaje: resultado.aporte,
-                puntajeTotal: resultado.puntajeTotal,
-                riesgo: resultado.nivel,
+                // FASE 0: sin puntaje/total/riesgo hacia el estudiante
             });
         };
     });

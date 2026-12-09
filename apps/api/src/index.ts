@@ -15,6 +15,13 @@ import { evidenciaPanelRoutes } from './routes/evidenciaPanel.js';
 import { incidentesRoutes } from './routes/incidentes.js';
 import { panelSesionesRoutes } from "./routes/panelSesiones.js";
 
+// FASE 0: JWT_SECRET es obligatorio; sin valor por defecto.
+const jwtSecret = process.env.JWT_SECRET?.trim();
+if (!jwtSecret) {
+    console.error('FATAL: falta la variable de entorno JWT_SECRET (genera una con: openssl rand -hex 32). Abortando.');
+    process.exit(1);
+}
+
 const app = Fastify({ logger: true });
 
 const origenesCors = (process.env.CORS_ORIGINS || 'http://localhost:5173')
@@ -34,7 +41,7 @@ await app.register(cors, {
 });
 
 await app.register(jwt, {
-    secret: process.env.JWT_SECRET || 'fallback-secret',
+    secret: jwtSecret,
 });
 
 app.get('/health', async () => {

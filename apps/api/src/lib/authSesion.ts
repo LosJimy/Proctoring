@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { Sesion_Examen, Usuario } from '@prisma/client';
+import type { Rol, Sesion_Examen, Usuario } from '@prisma/client';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from './prisma.js';
 
@@ -49,7 +49,7 @@ export async function authUsuario(
     try {
         await req.jwtVerify();
     } catch {
-        return reply.status(401).send({ error: 'No autenticado' });
+        return reply.status(401).send({ error: 'NO_AUTENTICADO', mensaje: 'No autenticado.' });
     }
 
     const payload = req.user as { sub: number };
@@ -58,8 +58,29 @@ export async function authUsuario(
     });
 
     if (!usuario || !usuario.Activo) {
-        return reply.status(401).send({ error: 'Usuario no valido' });
+        return reply.status(401).send({ error: 'USUARIO_INVALIDO', mensaje: 'Usuario no valido o inactivo.' });
     }
 
     req.usuario = usuario;
+}
+
+/*
+* FASE 0: preHandler del panel legado. JWT valido + usuario activo + rol permitido.
+* 401 sin token/usuario invalido, 403 con rol insuficiente.
+*/
+export function authPanel(...rolesPermitidos: Rol[]) {
+    return async function (
+        req: import('fastify').FastifyRequest,
+        reply: import('fastify').FastifyReply
+    ) {
+        await authUsuario(req, reply);
+        if (reply.sent) return reply;
+
+        if (!req.usuario || !rolesPermitidos.includes(req.usuario.Rol)) {
+            return reply.status(403).send({
+                error: 'ROL_INSUFICIENTE',
+                mensaje: 'No tienes permisos para acceder a este recurso.',
+            });
+        }
+    };
 }

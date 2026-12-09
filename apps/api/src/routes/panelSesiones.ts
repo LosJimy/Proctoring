@@ -1,18 +1,13 @@
 import { FastifyInstance } from "fastify";
 import { prisma } from "../lib/prisma.js";
+import { authPanel } from "../lib/authSesion.js";
 
 export async function panelSesionesRoutes(app: FastifyInstance) {
     /*
     GET /api/panel/pruebas/:idPrueba/sesiones
     Lista las Sesion_Examen de una Prueba.
     */
-    app.get('/api/panel/pruebas/:idPrueba/sesiones', async (req, reply) => {
-        try {
-            await req.jwtVerify();
-        } catch {
-            return reply.status(401).send({ error: 'No auth' });
-        }
-        // TODO: restringir a rol ADMIN (pendiente)
+    app.get('/api/panel/pruebas/:idPrueba/sesiones', { preHandler: authPanel('ADMIN', 'COORDINADOR') }, async (req, reply) => {
 
         const { idPrueba } = req.params as { idPrueba: string };
         const idPruebaNum = parseInt(idPrueba, 10);
@@ -61,13 +56,7 @@ export async function panelSesionesRoutes(app: FastifyInstance) {
     No expone Ruta_Video ni Hash_Sha256: el clip se pide por
     /api/evidencia/url/:idGrabacion (que registra AuditoriaAcceso).
     */
-    app.get('/api/panel/sesiones/:idSesion', async (req, reply) => {
-        try {
-            await req.jwtVerify();
-        } catch {
-            return reply.status(401).send({ error: 'No auth' });
-        }
-        // TODO: restringir a rol ADMIN (pendiente)
+    app.get('/api/panel/sesiones/:idSesion', { preHandler: authPanel('ADMIN', 'COORDINADOR') }, async (req, reply) => {
 
         const { idSesion } = req.params as { idSesion: string };
         const idSesionNum = parseInt(idSesion, 10);

@@ -263,8 +263,6 @@ export async function sesionesRoutes(app: FastifyInstance) {
             ID_Sesion: actualizada.ID_Sesion,
             Estado: actualizada.Estado,
             Duracion_Real: actualizada.Duracion_Real,
-            Nivel_Riesgo: actualizada.Nivel_Riesgo,
-            Puntaje_Total: actualizada.Puntaje_Total,
         };
     });
 }

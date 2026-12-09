@@ -1,19 +1,24 @@
 import { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
+import { authPanel } from "../lib/authSesion.js";
 import { presignedURL, objectExist } from "../lib/storage.js";
 
 export async function evidenciaPanelRoutes(app: FastifyInstance) {
-    app.get('/api/evidencia/url/:idGrabacion', async (req, reply) => {
-        //1. validar que el usuario este auth
-        try {
-            await req.jwtVerify();
-        } catch {
-            return reply.status(401).send({ error: 'No auth' });
-        }
-
-        const ususarioJWT = req.user as { sub: number };
+    app.get('/api/evidencia/url/:idGrabacion', { preHandler: authPanel('ADMIN', 'COORDINADOR') }, async (req, reply) => {
+        //1. auth + rol ya validados por authPanel
         const { idGrabacion } = req.params as { idGrabacion: string };
-        const { accion = 'visualizar' } = req.query as { accion?: string };
+
+        //FASE 0: accion validada (visualizar | descargar)
+        const accionParsed = z.enum(['visualizar', 'descargar']).default('visualizar')
+            .safeParse((req.query as { accion?: unknown }).accion);
+        if (!accionParsed.success) {
+            return reply.status(400).send({
+                error: 'ACCION_INVALIDA',
+                mensaje: "La accion debe ser 'visualizar' o 'descargar'.",
+            });
+        }
+        const accion = accionParsed.data;
 
         const idGrabNum = parseInt(idGrabacion, 10);
         if (isNaN(idGrabNum)) {
@@ -47,7 +52,7 @@ export async function evidenciaPanelRoutes(app: FastifyInstance) {
 
             await prisma.auditoriaAcceso.create({
                 data: {
-                    ID_Usuario: ususarioJWT.sub,
+                    ID_Usuario: req.usuario!.ID_Usuario,
                     ID_Grabacion: idGrabNum,
                     Accion: accion,
                     IP: ipCliente,
