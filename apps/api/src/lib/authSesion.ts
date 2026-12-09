@@ -11,7 +11,8 @@ declare module 'fastify' {
 }
 
 /*
-* Extrae el token del header Authorization y carga la sesion
+Extrae el token del header Authorization y carga la sesion.
+FASE 3: codigos de error segun contrato (TOKEN_INVALIDO / TOKEN_SESION_EXPIRADO).
 */
 export async function authSesion(
     req: import('fastify').FastifyRequest,
@@ -20,7 +21,10 @@ export async function authSesion(
     const header = req.headers.authorization;
 
     if (!header || !header.startsWith('Bearer ')) {
-        return reply.status(401).send({ error: 'Falta el token de sesion' });
+        return reply.status(401).send({
+            error: 'TOKEN_INVALIDO',
+            mensaje: 'Falta el token de sesion.',
+        });
     }
 
     const token = header.slice(7);
@@ -30,17 +34,23 @@ export async function authSesion(
     });
 
     if (!sesion) {
-        return reply.status(401).send({ error: 'Token de sesion invalido' });
+        return reply.status(401).send({
+            error: 'TOKEN_INVALIDO',
+            mensaje: 'Token de sesion invalido o ya rotado.',
+        });
     }
     if (new Date() > sesion.Token_Expira) {
-        return reply.status(401).send({ error: 'Token de sesion expirado' });
+        return reply.status(401).send({
+            error: 'TOKEN_SESION_EXPIRADO',
+            mensaje: 'El token de sesion expiro.',
+        });
     }
 
     req.sesion = sesion;
 }
 
 /*
-* Extracci[on del token del header y carga de usuario (admin/cordinador)]
+Extraccion del token del header y carga de usuario (admin/coordinador).
 */
 export async function authUsuario(
     req: import('fastify').FastifyRequest,
@@ -49,7 +59,10 @@ export async function authUsuario(
     try {
         await req.jwtVerify();
     } catch {
-        return reply.status(401).send({ error: 'NO_AUTENTICADO', mensaje: 'No autenticado.' });
+        return reply.status(401).send({
+            error: 'NO_AUTENTICADO',
+            mensaje: 'No autenticado.',
+        });
     }
 
     const payload = req.user as { sub: number };
@@ -58,15 +71,17 @@ export async function authUsuario(
     });
 
     if (!usuario || !usuario.Activo) {
-        return reply.status(401).send({ error: 'USUARIO_INVALIDO', mensaje: 'Usuario no valido o inactivo.' });
+        return reply.status(401).send({
+            error: 'USUARIO_INVALIDO',
+            mensaje: 'Usuario no valido o inactivo.',
+        });
     }
 
     req.usuario = usuario;
 }
 
 /*
-* FASE 0: preHandler del panel legado. JWT valido + usuario activo + rol permitido.
-* 401 sin token/usuario invalido, 403 con rol insuficiente.
+FASE 0: preHandler del panel legado. JWT valido + usuario activo + rol permitido.
 */
 export function authPanel(...rolesPermitidos: Rol[]) {
     return async function (

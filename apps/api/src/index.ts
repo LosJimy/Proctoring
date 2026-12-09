@@ -22,6 +22,24 @@ if (!jwtSecret) {
     process.exit(1);
 }
 
+// FASE 2: ICRF_TOKEN_SECRET obligatoria si el proveedor es moodle o mixto.
+const tokenProveedor =
+    process.env.TOKEN_PROVEEDOR?.trim() ||
+    process.env.TOKEN_PROVEEDER?.trim() ||
+    'local';
+
+if (tokenProveedor === 'moodle' || tokenProveedor === 'mixto') {
+    const tokenSecret = process.env.ICRF_TOKEN_SECRET?.trim();
+    if (!tokenSecret || tokenSecret.length < 32) {
+        console.error('FATAL: ICRF_TOKEN_SECRET es obligatoria (minimo 32 caracteres) cuando TOKEN_PROVEEDOR es moodle o mixto. Abortando.');
+        process.exit(1);
+    }
+    if (tokenSecret === jwtSecret) {
+        console.error('FATAL: ICRF_TOKEN_SECRET debe ser distinta de JWT_SECRET. Abortando.');
+        process.exit(1);
+    }
+}
+
 const app = Fastify({ logger: true });
 
 const origenesCors = (process.env.CORS_ORIGINS || 'http://localhost:5173')

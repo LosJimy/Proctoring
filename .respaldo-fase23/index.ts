@@ -1,0 +1,93 @@
+import 'dotenv/config';
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import jwt from '@fastify/jwt';
+import { prisma } from './lib/prisma.js';
+import { authRoutes } from './routes/auth.js';
+import { sesionesRoutes } from './routes/sesiones.js';
+import { evidenciaRoutes } from './routes/evidencia.js';
+import { ensureBucket } from './lib/storage.js';
+import multipart from '@fastify/multipart';
+import websocket from '@fastify/websocket';
+import { wsSesionRoutes } from './routes/wsSesion.js';
+import { wsPanelRoutes } from './routes/wsPanel.js';
+import { evidenciaPanelRoutes } from './routes/evidenciaPanel.js';
+import { incidentesRoutes } from './routes/incidentes.js';
+import { panelSesionesRoutes } from "./routes/panelSesiones.js";
+
+// FASE 0: JWT_SECRET es obligatorio; sin valor por defecto.
+const jwtSecret = process.env.JWT_SECRET?.trim();
+if (!jwtSecret) {
+    console.error('FATAL: falta la variable de entorno JWT_SECRET (genera una con: openssl rand -hex 32). Abortando.');
+    process.exit(1);
+}
+
+const app = Fastify({ logger: true });
+
+const origenesCors = (process.env.CORS_ORIGINS || 'http://localhost:5173')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+await app.register(cors, {
+    origin: (origin, cb) => {
+        if(!origin || origenesCors.includes(origin)) {
+            cb(null, true);
+            return;
+        }
+        cb(new Error('Origen no permitido por CORS'), false);
+    },
+    credentials: true,
+});
+
+await app.register(jwt, {
+    secret: jwtSecret,
+});
+
+app.get('/health', async () => {
+    return { status: 'ok', timestamp: new Date().toISOString() };
+});
+
+await app.register(authRoutes);
+
+await app.register(sesionesRoutes);
+
+await app.register(multipart, {
+    limits: {
+        fileSize: 10 * 1024 * 1024,
+        files: 1,
+    },
+});
+
+await app.register(websocket, {
+    options: { maxPayload: 65536 }, //64KB max por msg
+});
+
+await app.register(evidenciaRoutes);
+await app.register(evidenciaPanelRoutes);
+await app.register(panelSesionesRoutes);
+await app.register(wsSesionRoutes);
+await app.register(wsPanelRoutes);
+await app.register(incidentesRoutes);
+await ensureBucket();
+
+app.get('/api/db-test', async () => {
+    const count = await prisma.usuario.count();
+    return { baseDatos: 'conectada', usuarios: count };
+});
+
+const start = async () => {
+    try {
+        await app.listen({ port: Number(process.env.API_PORT) || 3000, host: '0.0.0.0' });
+    } catch (err) {
+        app.log.error(err);
+        process.exit(1);
+    }
+};
+
+start();
+
+process.on('SIGINT', async () => {
+    await prisma.$disconnect();
+    process.exit(0);
+});

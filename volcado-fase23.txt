@@ -1,0 +1,1148 @@
+﻿
+===== apps/api/src/index.ts =====
+
+import 'dotenv/config';
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import jwt from '@fastify/jwt';
+import { prisma } from './lib/prisma.js';
+import { authRoutes } from './routes/auth.js';
+import { sesionesRoutes } from './routes/sesiones.js';
+import { evidenciaRoutes } from './routes/evidencia.js';
+import { ensureBucket } from './lib/storage.js';
+import multipart from '@fastify/multipart';
+import websocket from '@fastify/websocket';
+import { wsSesionRoutes } from './routes/wsSesion.js';
+import { wsPanelRoutes } from './routes/wsPanel.js';
+import { evidenciaPanelRoutes } from './routes/evidenciaPanel.js';
+import { incidentesRoutes } from './routes/incidentes.js';
+import { panelSesionesRoutes } from "./routes/panelSesiones.js";
+
+// FASE 0: JWT_SECRET es obligatorio; sin valor por defecto.
+const jwtSecret = process.env.JWT_SECRET?.trim();
+if (!jwtSecret) {
+    console.error('FATAL: falta la variable de entorno JWT_SECRET (genera una con: openssl rand -hex 32). Abortando.');
+    process.exit(1);
+}
+
+const app = Fastify({ logger: true });
+
+const origenesCors = (process.env.CORS_ORIGINS || 'http://localhost:5173')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+await app.register(cors, {
+    origin: (origin, cb) => {
+        if(!origin || origenesCors.includes(origin)) {
+            cb(null, true);
+            return;
+        }
+        cb(new Error('Origen no permitido por CORS'), false);
+    },
+    credentials: true,
+});
+
+await app.register(jwt, {
+    secret: jwtSecret,
+});
+
+app.get('/health', async () => {
+    return { status: 'ok', timestamp: new Date().toISOString() };
+});
+
+await app.register(authRoutes);
+
+await app.register(sesionesRoutes);
+
+await app.register(multipart, {
+    limits: {
+        fileSize: 10 * 1024 * 1024,
+        files: 1,
+    },
+});
+
+await app.register(websocket, {
+    options: { maxPayload: 65536 }, //64KB max por msg
+});
+
+await app.register(evidenciaRoutes);
+await app.register(evidenciaPanelRoutes);
+await app.register(panelSesionesRoutes);
+await app.register(wsSesionRoutes);
+await app.register(wsPanelRoutes);
+await app.register(incidentesRoutes);
+await ensureBucket();
+
+app.get('/api/db-test', async () => {
+    const count = await prisma.usuario.count();
+    return { baseDatos: 'conectada', usuarios: count };
+});
+
+const start = async () => {
+    try {
+        await app.listen({ port: Number(process.env.API_PORT) || 3000, host: '0.0.0.0' });
+    } catch (err) {
+        app.log.error(err);
+        process.exit(1);
+    }
+};
+
+start();
+
+process.on('SIGINT', async () => {
+    await prisma.$disconnect();
+    process.exit(0);
+});
+
+===== apps/api/src/lib/authSesion.ts =====
+
+import crypto from 'node:crypto';
+import type { Rol, Sesion_Examen, Usuario } from '@prisma/client';
+import type { FastifyRequest, FastifyReply } from 'fastify';
+import { prisma } from './prisma.js';
+
+declare module 'fastify' {
+    interface FastifyRequest {
+        sesion?: Sesion_Examen;
+        usuario?: Usuario;
+    }
+}
+
+/*
+* Extrae el token del header Authorization y carga la sesion
+*/
+export async function authSesion(
+    req: import('fastify').FastifyRequest,
+    reply: import('fastify').FastifyReply
+) {
+    const header = req.headers.authorization;
+
+    if (!header || !header.startsWith('Bearer ')) {
+        return reply.status(401).send({ error: 'Falta el token de sesion' });
+    }
+
+    const token = header.slice(7);
+
+    const sesion = await prisma.sesion_Examen.findUnique({
+        where: { Token_Acceso: token },
+    });
+
+    if (!sesion) {
+        return reply.status(401).send({ error: 'Token de sesion invalido' });
+    }
+    if (new Date() > sesion.Token_Expira) {
+        return reply.status(401).send({ error: 'Token de sesion expirado' });
+    }
+
+    req.sesion = sesion;
+}
+
+/*
+* Extracci[on del token del header y carga de usuario (admin/cordinador)]
+*/
+export async function authUsuario(
+    req: import('fastify').FastifyRequest,
+    reply: import('fastify').FastifyReply
+) {
+    try {
+        await req.jwtVerify();
+    } catch {
+        return reply.status(401).send({ error: 'NO_AUTENTICADO', mensaje: 'No autenticado.' });
+    }
+
+    const payload = req.user as { sub: number };
+    const usuario = await prisma.usuario.findUnique({
+        where: { ID_Usuario: payload.sub },
+    });
+
+    if (!usuario || !usuario.Activo) {
+        return reply.status(401).send({ error: 'USUARIO_INVALIDO', mensaje: 'Usuario no valido o inactivo.' });
+    }
+
+    req.usuario = usuario;
+}
+
+/*
+* FASE 0: preHandler del panel legado. JWT valido + usuario activo + rol permitido.
+* 401 sin token/usuario invalido, 403 con rol insuficiente.
+*/
+export function authPanel(...rolesPermitidos: Rol[]) {
+    return async function (
+        req: import('fastify').FastifyRequest,
+        reply: import('fastify').FastifyReply
+    ) {
+        await authUsuario(req, reply);
+        if (reply.sent) return reply;
+
+        if (!req.usuario || !rolesPermitidos.includes(req.usuario.Rol)) {
+            return reply.status(403).send({
+                error: 'ROL_INSUFICIENTE',
+                mensaje: 'No tienes permisos para acceder a este recurso.',
+            });
+        }
+    };
+}
+
+===== apps/api/src/lib/proveedorToken.ts =====
+
+import { prisma } from "./prisma.js";
+
+export type EstudianteIdentificado = {
+    ID_Estudiante: number;
+    Nombre: string;
+    Token_Moodle: string;
+    Consentimiento: boolean;
+    Consentimiento_Fecha: Date | null;
+};
+
+export interface ProveedorToken {
+    verificar(token: string): Promise<EstudianteIdentificado>;
+}
+
+/* ==================================
+TEMPORAL BORRAR DSP: token de nuestra base,
+lo usaremso hasta que sepamos como funka el 
+de moodle y nos entreguen su API
+=====================================*/
+export class ProveedorLocal implements ProveedorToken {
+    async verificar(token: string): Promise<EstudianteIdentificado> {
+        const estudiante = await prisma.estudiante.findUnique({
+            where: { Token_Moodle: token },
+            select: {
+                ID_Estudiante: true,
+                Nombre: true,
+                Token_Moodle: true,
+                Consentimiento: true,
+                Consentimiento_Fecha: true,
+            },
+        });
+
+        if (!estudiante) {
+            throw new Error("TOKEN_INVALIDO");
+        }
+
+        return estudiante;
+    }
+}
+
+/* ==================================
+TEMPORAL BORRAR DSP: token de nuestra base,
+lo usaremso hasta que sepamos como funka el 
+de moodle y nos entreguen su API
+=====================================*/
+export class ProveedorMoodle implements ProveedorToken {
+    private readonly url = process.env.MOODLE_TOKEN_URL || '';
+    private readonly apiKey = process.env.MOODLE_API_KEY || '';
+
+    async verificar(token: string): Promise<EstudianteIdentificado> {
+        if (!this.url) {
+            throw new Error("MOODLE_NO_CONFIGURADO");
+        }
+
+        const response = await fetch(`${this.url}?token=${encodeURIComponent(token)}`, {
+            headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                Accept: `application/json`,
+            },
+        });
+
+        if (!response.ok) {
+            throw new Error("TOKEN_INVALIDO");
+        }
+
+        const data = (await response.json()) as {
+            user_id: string;
+            fullname?: string;
+        };
+
+        //Moodle confirma la identidad / nosotros guardamos identdada
+
+        const estudiante = await prisma.estudiante.findUnique({
+            where: { Token_Moodle: data.user_id },
+            select: {
+                ID_Estudiante: true,
+                Nombre: true,
+                Token_Moodle: true,
+                Consentimiento: true,
+                Consentimiento_Fecha: true,
+            },
+        });
+
+        if (!estudiante) {
+            throw new Error("ESTUDIANTE_NO_REGISTRADO");
+        }
+        return estudiante;
+    }
+}
+
+/*==============================
+MODIFICAR `local` por `moodle` y
+funcionar[ia con el moodle]
+================================*/
+export function obtenerProveedor(): ProveedorToken {
+    const tipo = process.env.TOKEN_PROVEEDER || 'local';
+
+    if (tipo === 'moodle') {
+        return new ProveedorMoodle();
+    }
+
+    return new ProveedorLocal();
+}
+
+===== apps/api/src/routes/sesiones.ts =====
+
+import type { FastifyInstance } from "fastify";
+import crypto from 'node:crypto';
+import { z } from 'zod';
+import { prisma } from "../lib/prisma.js";
+import { EstudianteIdentificado, obtenerProveedor } from "../lib/proveedorToken.js";
+import { authSesion } from "../lib/authSesion.js";
+import { cerrarSocketsSesion } from "./wsSesion.js";
+import { resumenSesion } from "../lib/puntaje.js";
+
+export async function sesionesRoutes(app: FastifyInstance) {
+    /*
+    ==============================
+    POST /api/sesiones/acceso
+    estudiante entra con token moodle
+    ==============================
+    */
+    app.post('/api/sesiones/acceso', async (req, reply) => {
+        const schema = z.object({
+            token: z.string().min(1),
+            ID_Prueba: z.number().int().positive(),
+        });
+
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+            return reply.status(400).send({ error: 'Datos invalidos' });
+        }
+
+        const { token, ID_Prueba } = parsed.data;
+
+        //1. Verificar identeidad del estudiante;
+        let estudiante: EstudianteIdentificado;
+        try {
+            estudiante = await obtenerProveedor().verificar(token);
+        } catch (err) {
+            const mensaje = err instanceof Error ? err.message : 'ERROR_DESCONOCIDO';
+            if (mensaje === 'TOKEN_INVALIDO') {
+                return reply.status(401).send({ error: 'TOKEN_INVALIDO' });
+            }
+            return reply.status(500).send({ error: 'ERRor verificando token' });
+        }
+
+        //2. Verificar que la prueba existe y est[a activa]
+        const prueba = await prisma.prueba.findUnique({
+            where: { ID_Prueba },
+            include: { asignatura: true },
+        });
+        if (!prueba || !prueba.Activa) {
+            return reply.status(404).send({ error: 'Prueba no encontrada' });
+        }
+
+        //3. Revisar que el alumno est[a en la asignatura]
+        const inscripcion = await prisma.estudiante_Asignatura.findUnique({
+            where: {
+                ID_Estudiante_ID_Asignatura: {
+                    ID_Estudiante: estudiante.ID_Estudiante,
+                    ID_Asignatura: prueba.ID_Asignatura,
+                },
+            },
+        });
+
+        if (!inscripcion) {
+            return reply.status(403).send({ error: 'No esta inscrito en la asignatura' });
+        }
+
+        //4. verificar que no haya sesi[on activa]
+        const sesionActiva = await prisma.sesion_Examen.findFirst({
+            where: {
+                ID_Estudiante: estudiante.ID_Estudiante,
+                ID_Prueba,
+                Estado: { in: ['PENDING', 'INICIADA'] },
+            },
+        });
+        if (sesionActiva) {
+            return reply.status(409).send({
+                error: 'Ya hay una sesion activa para esta prueba',
+                ID_Sesion: sesionActiva.ID_Sesion,
+            });
+        }
+
+        //5. Crear la sesi[on]
+        const ahora = new Date();
+        const inicioPermitido = new Date(prueba.Fecha);
+        inicioPermitido.setMinutes(inicioPermitido.getMinutes() - 30);
+
+        const finPermitido = new Date(prueba.Fecha);
+        finPermitido.setMinutes(finPermitido.getMinutes() + prueba.Duracion_Min + 10);
+
+        if (ahora < inicioPermitido) {
+            return reply.status(403).send({
+                error: 'El examen aun no comienza',
+                abre: inicioPermitido.toISOString(),
+            });
+        }
+
+        if (ahora > finPermitido) {
+            return reply.status(403).send({ error: "El examen ya termino" });
+        }
+
+        const tokenAcceso = crypto.randomBytes(32).toString('hex');
+
+        const sesion = await prisma.sesion_Examen.create({
+            data: {
+                Token_Acceso: tokenAcceso,
+                Token_Expira: new Date(Date.now() + 1000 * 86400),
+                Estado: 'PENDING',
+                IP: req.ip,
+                User_Agent: req.headers['user-agent'] || null,
+                ID_Prueba,
+                ID_Estudiante: estudiante.ID_Estudiante,
+            },
+        });
+
+        //6. Marcar el consentimiento si ya lo hab[ia aceptado antes]
+        const consentimientoPrevio = estudiante.Consentimiento ? { aceptado: true, fecha: estudiante.Consentimiento_Fecha } : null;
+        const categorias = await prisma.categoria_Incidente.findMany({
+            where: { Nombre_Categoria: { in: JSON.parse(prueba.Categorias_Activas) } },
+            select: { ID_Categoria: true, Nombre_Categoria: true },
+        });
+        return reply.status(201).send({
+            ID_Sesion: sesion.ID_Sesion,
+            Token_Acceso: sesion.Token_Acceso,
+            estudiante: {
+                nombre: estudiante.Nombre,
+            },
+            prueba: {
+                nombre: prueba.Nombre_Prueba,
+                duracion_min: prueba.Duracion_Min,
+                asignatura: prueba.asignatura.Nombre_Asignatura,
+                streams: JSON.parse(prueba.Streams_Para_Grabar),
+                categorias: categorias.map((c) => ({
+                    id: c.ID_Categoria,
+                    nombre: c.Nombre_Categoria,
+                })),
+            },
+            consentimiento_previo: consentimientoPrevio,
+        });
+    });
+
+    /*
+    * POST /api/sesiones/iniciar
+    * Pending => Iniciada
+    */
+    app.post('/api/sesiones/iniciar', { preHandler: authSesion }, async (req, reply) => {
+        const sesion = req.sesion!;
+
+        if (sesion.Estado === 'INICIADA') {
+            return reply.status(409).send({ error: 'La sesi[on ya fue iniciada' });
+        }
+
+        if (sesion.Estado === 'FINALIZADA') {
+            return reply.status(409).send({ error: 'La sesi[on ya fue finalizada' });
+        }
+
+        const prueba = await prisma.prueba.findUnique({
+            where: { ID_Prueba: sesion.ID_Prueba },
+        });
+
+        const actualizada = await prisma.sesion_Examen.update({
+            where: { ID_Sesion: sesion.ID_Sesion },
+            data: {
+                Estado: 'INICIADA',
+                Hora_Inicio: new Date(),
+            },
+        });
+
+        return {
+            ID_Sesion: actualizada.ID_Sesion,
+            Estado: actualizada.Estado,
+            duracion_min: prueba?.Duracion_Min ?? 0,
+            inicio: actualizada.Hora_Inicio,
+        };
+    });
+
+    /*
+    * POST /api/sesiones/consentimiento
+    */
+    app.post('/api/sesiones/consentimiento', { preHandler: authSesion }, async (req, reply) => {
+        const sesion = req.sesion!;
+
+        const schema = z.object({
+            aceptado: z.boolean(),
+        });
+
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+            return reply.status(400).send({ error: 'Datos invalidos' });
+        }
+
+        const { aceptado } = parsed.data;
+
+        await prisma.estudiante.update({
+            where: { ID_Estudiante: sesion.ID_Estudiante },
+            data: {
+                Consentimiento: aceptado,
+                Consentimiento_Fecha: new Date(),
+            },
+        });
+
+        if (!aceptado) {
+            return reply.status(403).send({
+                error: 'No puedes iniciar el examen sin consentir',
+            });
+        }
+
+        return { Consentimiento: aceptado };
+    });
+
+    /*
+    * Post /api/sesiones/heartbeat
+    */
+    app.post('/api/sesiones/heartbeat', { preHandler: authSesion }, async (req, reply) => {
+        const sesion = req.sesion!;
+
+        if (sesion.Estado === 'FINALIZADA') {
+            return reply.status(409).send({ error: "La sesion ya fue finalizada" });
+        }
+
+        await prisma.heartbeat.create({
+            data: {
+                ID_Sesion: sesion.ID_Sesion,
+                IP: req.ip,
+            },
+        });
+
+        return {
+            ID_Sesion: sesion.ID_Sesion,
+            Estado: sesion.Estado,
+            ok: true,
+        };
+    });
+
+    /*
+    * POST /api/sesiones/finalizar
+    */
+    app.post('/api/sesiones/finalizar', { preHandler: authSesion }, async (req, reply) => {
+        const sesion = req.sesion!;
+
+        if (sesion.Estado === 'FINALIZADA') {
+            return reply.status(409).send({ error: 'La sesion ya fue finalizada' });
+        }
+
+        const horaFin = new Date();
+        const duracionReal = sesion.Hora_Inicio
+            ? Math.round((horaFin.getTime() - new Date(sesion.Hora_Inicio).getTime()) / 60000)
+            : 0;
+
+        const resumen = await resumenSesion(sesion.ID_Sesion, sesion.ID_Prueba);
+
+        const actualizada = await prisma.sesion_Examen.update({
+            where: { ID_Sesion: sesion.ID_Sesion },
+            data: {
+                Estado: "FINALIZADA",
+                Hora_Fin: horaFin,
+                Duracion_Real: duracionReal,
+                Puntaje_Total: resumen.total,
+                Nivel_Riesgo: resumen.nivel,
+            },
+        });
+
+        cerrarSocketsSesion(sesion.ID_Sesion);
+
+        return {
+            ID_Sesion: actualizada.ID_Sesion,
+            Estado: actualizada.Estado,
+            Duracion_Real: actualizada.Duracion_Real,
+        };
+    });
+}
+
+===== apps/api/src/routes/wsSesion.ts =====
+
+import type { FastifyInstance } from "fastify";
+import type { Sesion_Examen } from "@prisma/client";
+import { z } from 'zod';
+import { prisma } from "../lib/prisma.js";
+import { registrarIncidente } from "../lib/incidentes.js";
+
+const TIMEOUT_AUTH_MS = 5000;
+const MAX_BYTES = 64 * 1024;
+const MAX_MENSJAES_POR_SEGUNDO = 20;
+
+const ORIGENES_PERMITIDOS = (process.env.WS_ORIGENS || 'http://localhost:5173')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+/**
+- Tipo minimo del socket. Evita importar tipos de 'ws' 
+- (dependencia transittiva).
+ */
+interface WSMinimo {
+    send(datos: string): void;
+    close(codigo?: number, motivo?: string): void;
+    on(evento: string, cb: (...args: any[]) => void): void;
+}
+
+/**
+- Sockets abiertos por sesion, para poder cerrarlos al finalizar el examen
+ */
+const socketsPorSesion = new Map<number, Set<WSMinimo>>();
+
+export function cerrarSocketsSesion(idSesion: number): void {
+    const set = socketsPorSesion.get(idSesion);
+    if (!set) return;
+    for (const ws of set) {
+        try {
+            ws.send(JSON.stringify({ tipo: 'sesion_cerrada', motivo: 'examen_finalizado' }));
+            ws.close(1000, 'sesion finalizada');
+        } catch {
+            // Ignorar x1
+        }
+    }
+    socketsPorSesion.delete(idSesion);
+}
+
+const MENSAJE = z.discriminatedUnion('tipo', [
+    z.object({
+        tipo: z.literal('auth'),
+        token: z.string().min(10),
+    }),
+    z.object({
+        tipo: z.literal('incidente'),
+        clave: z.string().uuid(),
+        categoria: z.coerce.number().int().positive(),
+        inicio: z.coerce.number().int().positive(),
+        duracion: z.coerce.number().min(0).default(0),
+        probabilidad: z.coerce.number().min(0).max(1).default(1),
+    }),
+]);
+
+function enviar(ws: WSMinimo, mensaje: unknown): void {
+    try {
+        ws.send(JSON.stringify(mensaje));
+    } catch {
+        // ignorar x2 
+    }
+}
+
+function cerrarConError(ws: WSMinimo, codigo: string): void {
+    enviar(ws, { tipo: 'error', codigo });
+    try {
+        ws.close(4001, codigo);
+    } catch {
+        // ignorar x3
+    }
+}
+
+export async function wsSesionRoutes(app: FastifyInstance) {
+    app.get('/ws/sesion/:id', { websocket: true }, (socket, req) => {
+        const ws = socket as unknown as WSMinimo;
+        const params = req.params as { id: string };
+        const idSesionParam = Number(String(params.id));
+
+        //Oirgne permitido (evita que otra pag se conecte)
+        const origin = req.headers.origin;
+        if (origin && !ORIGENES_PERMITIDOS.includes(origin)) {
+            try {
+                ws.close(4003, 'origin no permitido')
+            } catch {
+                // ignorar x3
+            }
+            return;
+        }
+
+        let sesion: Sesion_Examen | null = null;
+        let autenticado = false;
+        const pendientes: string[] = [];
+
+        let contador = 0;
+        let ventana = Date.now();
+
+        const timeoutAuth = setTimeout(() => {
+            if (!autenticado) cerrarConError(ws, 'NO_AUTORIZADO');
+        }, TIMEOUT_AUTH_MS);
+
+        ws.on('message', (datos: Buffer) => {
+            if (datos.length > MAX_BYTES) {
+                enviar(ws, { tipo: 'error', codigo: 'MENSAJE_MUY_GRANDE' });
+                try {
+                    ws.close(4009, 'mensaje muy grande');
+                } catch {
+                    //ignorar x4
+                }
+                return;
+            }
+
+            const ahora = Date.now();
+            if (ahora - ventana >= 1000) {
+                ventana = ahora;
+                contador = 0;
+            }
+            contador += 1;
+            if (contador > MAX_MENSJAES_POR_SEGUNDO) {
+                enviar(ws, { tipo: 'error', codigo: 'DEMASIADOS_MENSAJES' });
+                try {
+                    ws.close(4008, 'rate limit');
+                } catch {
+                    //ignorar x5
+                }
+                return;
+            }
+
+            const texto = datos.toString();
+
+            let crudo: unknown;
+            try {
+                crudo = JSON.parse(texto);
+            } catch {
+                enviar(ws, { tipo: 'error', codigo: 'JSON_INVALIDO' });
+                return;
+            }
+
+            const parsed = MENSAJE.safeParse(crudo);
+            if (!parsed.success) {
+                enviar(ws, {
+                    tipo: 'error',
+                    codigo: 'MENSAJE_INVALIDO',
+                    detalle: parsed.error.flatten().fieldErrors,
+                });
+                return;
+            }
+
+            if (parsed.data.tipo === 'auth') {
+                if (!autenticado) void autenticar(parsed.data.token);
+                return;
+            }
+
+            if (!autenticado) {
+                pendientes.push(texto);
+                return;
+            }
+
+            void procesar(parsed.data);
+        });
+
+        ws.on('close', () => {
+            clearTimeout(timeoutAuth);
+            if (sesion) socketsPorSesion.get(sesion.ID_Sesion)?.delete(ws);
+        });
+
+        ws.on('error', () => {
+            clearTimeout(timeoutAuth);
+            if (sesion) socketsPorSesion.get(sesion.ID_Sesion)?.delete(ws);
+        });
+
+        // Autenticacion por header 
+        // pal wscat / postman
+        const header = req.headers.authorization;
+        if (header?.startsWith('Bearer ')) {
+            void autenticar(header.slice(7));
+        }
+
+        async function autenticar(token: string): Promise<void> {
+            try {
+                const encontrada = await prisma.sesion_Examen.findUnique({
+                    where: { Token_Acceso: token },
+                });
+
+                if (!encontrada) return cerrarConError(ws, 'TOKEN_INVALIDO');
+                if (new Date() > encontrada.Token_Expira) return cerrarConError(ws, 'TOKEN_EXPIRADO');
+                if (encontrada.ID_Sesion !== idSesionParam) return cerrarConError(ws, 'SESION_NO_COINCIDE');
+
+                sesion = encontrada;
+                autenticado = true;
+                clearTimeout(timeoutAuth);
+
+                if (!socketsPorSesion.has(encontrada.ID_Sesion)) {
+                    socketsPorSesion.set(encontrada.ID_Sesion, new Set());
+                }
+                socketsPorSesion.get(encontrada.ID_Sesion)?.add(ws);
+
+                enviar(ws, {
+                    tipo: 'auth_ok',
+                    ID_Sesion: encontrada.ID_Sesion,
+                    estado: encontrada.Estado,
+                });
+
+                //Procesar lo que llego antes del auth
+                while (pendientes.length > 0) {
+                    const texto = pendientes.shift();
+                    if (!texto) break;
+                    try {
+                        const p = MENSAJE.safeParse(JSON.parse(texto));
+                        if (p.success && p.data.tipo === 'incidente') void procesar(p.data);
+                    } catch {
+                        //ignorar x ?
+                    }
+                }
+            } catch (err) {
+                app.log.error({ err }, 'ws: error autenticadndo');
+                cerrarConError(ws, 'ERROR_INTERNO');
+            }
+        }
+
+        async function procesar(payload: {
+            clave: string;
+            categoria: number;
+            inicio: number;
+            duracion: number;
+            probabilidad: number;
+            metadata?: Record<string, unknown>;
+        }): Promise<void> {
+            if (!sesion) return;
+            if (sesion.Estado !== 'INICIADA') {
+                enviar(ws, { tipo: 'error', codigo: 'SESION_NO_INICIADA', clave: payload.clave });
+                return;
+            }
+
+            const resultado = await registrarIncidente({
+                ID_Sesion: sesion.ID_Sesion,
+                ID_Prueba: sesion.ID_Prueba
+            }, payload);
+
+            if (!resultado.ok) {
+                enviar(ws, { tipo: 'error', codigo: resultado.codigo, clave: payload.clave });
+                return;
+            }
+
+            enviar(ws, {
+                tipo: 'ack',
+                clave: payload.clave,
+                ID_Incidente: resultado.ID_Incidente,
+                duplicado: resultado.duplicado,
+                // FASE 0: sin puntaje/total/riesgo hacia el estudiante
+            });
+        };
+    });
+}
+
+===== apps/api/prisma/schema.prisma =====
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// ENUMERACIONES
+// ============================================================
+
+enum Rol {
+  ADMIN
+  COORDINADOR
+}
+
+enum Estado_Sesion {
+  PENDING
+  INICIADA
+  FINALIZADA
+  ABANDONADA
+  DEGRADADA
+}
+
+enum Tipo_Stream {
+  CAMARA
+  PANTALLA
+}
+
+enum Veredicto {
+  PENDIENTE_REVISION
+  CONFIRMADO
+  FALSO_POSITIVO
+  DUDOSO
+}
+
+enum Nivel_Riesgo {
+  BAJO
+  MEDIO
+  ALTO
+  CRITICO
+}
+
+enum Estado_Eliminacion {
+  PENDIENTE
+  PROGRAMADA
+  ELIMINADA
+  FALLO
+}
+
+// ============================================================
+// IDENTIDAD DEL PERSONAL
+// ============================================================
+
+model Usuario {
+  ID_Usuario     Int      @id @default(autoincrement())
+  Nombre         String
+  Email          String   @unique
+  Password_Hash  String
+  Rol            Rol
+  Activo         Boolean  @default(true)
+  Creado_En      DateTime @default(now())
+
+  auditorias AuditoriaAcceso[]
+}
+
+// ============================================================
+// CONTEXTO ACADÃ‰MICO
+// ============================================================
+
+model Carrera {
+  ID_Carrera      Int    @id @default(autoincrement())
+  Nombre_Carrera  String
+
+  carrera_asignaturas Carrera_Asignatura[]
+  estudiantes Estudiante[]
+}
+
+model Carrera_Asignatura {
+  ID_Carrera      Int
+  ID_Asignatura   Int
+
+  carrera     Carrera    @relation(fields: [ID_Carrera], references: [ID_Carrera], onDelete: Cascade)
+  asignatura Asignatura @relation(fields: [ID_Asignatura], references: [ID_Asignatura], onDelete: Cascade)
+
+  @@id([ID_Carrera, ID_Asignatura])
+}
+
+model Asignatura {
+  ID_Asignatura      Int    @id @default(autoincrement())
+  Nombre_Asignatura  String
+  Anio_Semestre      String
+
+  carrera_asignaturas Carrera_Asignatura[]
+  estudiantes Estudiante_Asignatura[]
+  pruebas Prueba[]
+}
+
+model Estudiante {
+  ID_Estudiante       Int       @id @default(autoincrement())
+  Nombre              String
+  RUT                 String?
+  Token_Moodle        String    @unique
+  Consentimiento      Boolean   @default(false)
+  Consentimiento_Fecha DateTime?
+  Moodle_User_Id      Int?      @unique
+  ID_Carrera          Int
+
+  carrera     Carrera @relation(fields: [ID_Carrera], references: [ID_Carrera], onDelete: Cascade)
+
+  asignaturas Estudiante_Asignatura[]
+  sesiones    Sesion_Examen[]
+}
+
+model Estudiante_Asignatura {
+  ID_Estudiante Int
+  ID_Asignatura Int
+
+  estudiante Estudiante @relation(fields: [ID_Estudiante], references: [ID_Estudiante], onDelete: Cascade)
+  asignatura Asignatura @relation(fields: [ID_Asignatura], references: [ID_Asignatura], onDelete: Cascade)
+
+  @@id([ID_Estudiante, ID_Asignatura])
+  @@index([ID_Asignatura])
+}
+
+// ============================================================
+// PRUEBAS
+// ============================================================
+
+model Prueba {
+  ID_Prueba            Int      @id @default(autoincrement())
+  Nombre_Prueba        String
+  Fecha                DateTime
+  Duracion_Min         Int
+  Requiere_Proctoring  Boolean  @default(true)
+  Activa               Boolean  @default(true)
+  Streams_Para_Grabar  String   @default("[\"CAMARA\",\"PANTALLA\"]")
+  Categorias_Activas   String   @default("[]")
+  ID_Asignatura        Int
+
+  asignatura Asignatura @relation(fields: [ID_Asignatura], references: [ID_Asignatura], onDelete: Cascade)
+
+  sesiones Sesion_Examen[]
+
+  cuestionarios Prueba_Cuestionario[]
+  @@index([ID_Asignatura])
+}
+
+model Prueba_Cuestionario {
+  ID_Prueba_Cuestionario Int      @id @default(autoincrement())
+  Moodle_Cmid            Int      @unique
+  ID_Prueba              Int
+  Activo                 Boolean  @default(true)
+  Creado_En              DateTime @default(now())
+
+  prueba Prueba @relation(fields: [ID_Prueba], references: [ID_Prueba], onDelete: Cascade)
+
+  @@index([ID_Prueba])
+}
+
+// ============================================================
+// SESIONES DE EXAMEN
+// ============================================================
+
+model Sesion_Examen {
+  ID_Sesion     Int      @id @default(autoincrement())
+  Token_Acceso  String   @unique
+  Token_Expira  DateTime
+  Hora_Inicio   DateTime?
+  Hora_Fin      DateTime?
+  Duracion_Real Int?
+  Estado        Estado_Sesion @default(PENDING)
+  Nivel_Riesgo  Nivel_Riesgo  @default(BAJO)
+  Puntaje_Total Float      @default(0)
+  IP            String?
+  User_Agent    String?
+  ID_Prueba     Int
+  ID_Estudiante Int
+
+  // --- Fase 1: vinculo con Moodle, consentimiento y prueba previa (todo nulo) ---
+  Moodle_User_Id            Int?
+  Moodle_Cmid               Int?
+  Moodle_Attempt_Id         Int?
+  Hora_Limite               DateTime?
+  Hora_Limite_Origen        String?
+  Ultimo_Heartbeat          DateTime?
+  Consentimiento_Fecha      DateTime?
+  Consentimiento_Texto_Hash String?
+  Dispositivos              String?   // JSON como texto
+  Preflight_OK_En           DateTime?
+  prueba     Prueba @relation(fields: [ID_Prueba], references: [ID_Prueba], onDelete: Cascade)
+  estudiante Estudiante @relation(fields: [ID_Estudiante], references: [ID_Estudiante], onDelete: Cascade)
+
+  grabaciones Grabacion[]
+  incidentes  Incidente[]
+  latidos Heartbeat[]
+
+  @@unique([ID_Prueba, Moodle_Attempt_Id])
+  @@index([Estado, Token_Expira])
+  @@index([Moodle_Cmid, Moodle_User_Id])
+}
+
+model Revision_Incidente {
+  ID_Revision  Int      @id @default(autoincrement())
+  Veredicto    Veredicto @default(PENDIENTE_REVISION)
+  Fecha        DateTime @default(now())
+  ID_Incidente Int
+
+  incidente Incidente @relation(fields: [ID_Incidente], references: [ID_Incidente], onDelete: Cascade)
+
+  @@index([ID_Incidente])
+}
+
+model AuditoriaAcceso {
+  ID_Auditoria Int      @id @default(autoincrement())
+  ID_Usuario   Int?
+  Moodle_User_Id Int?
+  ID_Grabacion Int
+  Accion       String   // visualizar | descargar
+  IP           String
+  User_Agent   String?
+  Fecha        DateTime @default(now())
+
+  usuario Usuario? @relation(fields: [ID_Usuario], references: [ID_Usuario], onDelete: Cascade)
+
+  @@index([ID_Usuario, Fecha])
+  @@index([ID_Grabacion])
+}
+
+// ============================================================
+// EVIDENCIA MULTIMEDIA
+// ============================================================
+
+model Grabacion {
+  ID_Grabacion        Int      @id @default(autoincrement())
+  Tipo_Stream         Tipo_Stream
+  Indice_Chunk        Int
+  Timestamp           DateTime
+  Ruta_Video          String   @unique
+  Hash_Sha256         String?
+  Fecha_Eliminacion_Programada DateTime?
+  Estado_Eliminacion  Estado_Eliminacion @default(PENDIENTE)
+  Eliminado_En        DateTime?
+  ID_Sesion           Int
+
+  sesion Sesion_Examen @relation(fields: [ID_Sesion], references: [ID_Sesion], onDelete: Cascade)
+
+  @@unique([ID_Sesion, Tipo_Stream, Indice_Chunk])
+  @@index([ID_Sesion, Tipo_Stream, Indice_Chunk])
+  @@index([Fecha_Eliminacion_Programada])
+  @@index([Hash_Sha256])
+}
+
+// ============================================================
+// INCIDENTES
+// ============================================================
+
+model Incidente {
+  ID_Incidente      Int @id @default(autoincrement())
+  Clave_Cliente     String
+  Descripcion       String?
+  Tiempo            DateTime @default(now())
+  Duracion          Float
+  Puntaje_Incidente Float    @default(0)
+  Probabilidad      Float
+  Metadatos         String?
+  Recibido_En       DateTime  @default(now())
+  ID_Categoria      Int
+  ID_Sesion         Int
+
+  categoria Categoria_Incidente @relation(fields: [ID_Categoria], references: [ID_Categoria], onDelete: Cascade)
+  sesion     Sesion_Examen @relation(fields: [ID_Sesion], references: [ID_Sesion], onDelete: Cascade)
+
+  revisiones Revision_Incidente[]
+
+  @@index([ID_Sesion, Tiempo])
+  @@index([ID_Categoria])
+  @@index([Tiempo])
+
+  @@unique([ID_Sesion, Clave_Cliente])
+}
+
+model Heartbeat {
+  ID_Heartbeat Int      @id @default(autoincrement())
+  Fecha DateTime @default(now())
+  IP String?
+  ID_Sesion    Int
+  sesion Sesion_Examen @relation(fields: [ID_Sesion], references: [ID_Sesion], onDelete: Cascade)
+  @@index([ID_Sesion, Fecha])
+}
+
+// ============================================================
+// CONFIGURACIÃ“N DE RIESGO
+// ============================================================
+
+model Categoria_Incidente {
+  ID_Categoria      Int     @id @default(autoincrement())
+  Nombre_Categoria  String
+  Descripcion       String?
+  Activo            Boolean @default(true)
+
+  incidentes Incidente[]
+  reglas     Regla_Puntaje[]
+}
+
+model Regla_Puntaje {
+  ID_Regla_Puntaje Int      @id @default(autoincrement())
+  Puntaje          Float    @default(0)
+  Puntaje_Tope     Float    @default(0)
+  Minimo           Int      @default(1)
+  Maximo           Int      @default(50)
+  Activo           Boolean  @default(true)
+  Actualizado_En   DateTime @updatedAt
+  ID_Categoria     Int      @unique
+
+  categoria Categoria_Incidente @relation(fields: [ID_Categoria], references: [ID_Categoria], onDelete: Cascade)
+}
+
+===== apps/api/.env.example =====
+
+(no existe)
