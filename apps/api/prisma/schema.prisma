@@ -130,6 +130,7 @@ model Estudiante_Asignatura {
 
 model Prueba {
   ID_Prueba            Int      @id @default(autoincrement())
+  Cmid                 String?  @unique
   Nombre_Prueba        String
   Fecha                DateTime
   Duracion_Min         Int

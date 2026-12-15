@@ -6,6 +6,8 @@ import { EstudianteIdentificado, obtenerProveedor } from "../lib/proveedorToken.
 import { authSesion } from "../lib/authSesion.js";
 import { cerrarSocketsSesion } from "./wsSesion.js";
 import { resumenSesion } from "../lib/puntaje.js";
+import { obtenerOCrearPruebaCmid } from "../lib/cmid.js";
+import { esRutValido, formatearRut } from "../lib/rut.js";
 
 export async function sesionesRoutes(app: FastifyInstance) {
     /*
@@ -16,16 +18,20 @@ export async function sesionesRoutes(app: FastifyInstance) {
     */
     app.post('/api/sesiones/acceso', async (req, reply) => {
         const schema = z.object({
+            nombre: z.string().trim().min(2).max(120).optional(),
+            rut: z.string().trim().min(7).max(15).optional(),
             token: z.string().min(1),
-            ID_Prueba: z.number().int().positive(),
+            ID_Prueba: z.number().int().positive().optional(),
+            cmid: z.union([z.string().min(1), z.number().int().positive()]).optional(),
+            ID_Asignatura: z.number().int().positive().optional(),
         });
 
         const parsed = schema.safeParse(req.body);
-        if (!parsed.success) {
+        if (!parsed.success || (!parsed.data.cmid && !parsed.data.ID_Prueba)) {
             return reply.status(400).send({ error: 'Datos invalidos' });
         }
 
-        const { token, ID_Prueba } = parsed.data;
+        const { token, ID_Prueba, cmid, ID_Asignatura, nombre, rut } = parsed.data;
 
         //1. Verificar identeidad del estudiante;
         let estudiante: EstudianteIdentificado;
@@ -38,10 +44,50 @@ export async function sesionesRoutes(app: FastifyInstance) {
             }
             return reply.status(500).send({ error: 'ERRor verificando token' });
         }
+        
+        const nombreCandidato = (nombre ?? estudiante.Nombre ?? '').trim().replace(/\s+/g, '');
+        if(nombreCandidato.length < 2){
+            return reply.status(400).send({ error: 'Nombre invalido'});
+        }
+
+        const datosEstudiante = estudiante as { RUT?: string | null; rut?: string | null};
+        const rutEntrada = rut ?? datosEstudiante.RUT ?? datosEstudiante.rut ?? null;
+        let rutFormateado: string | null = null;
+
+        if (rutEntrada !== null && rutEntrada.trim() !== ''){
+            if(!esRutValido(rutEntrada)){
+                return reply.status(400).send({error: 'RUT invalido'});
+            }
+            rutFormateado = formatearRut(rutEntrada);
+        }
+
+
+        const estudianteActualizado = await prisma.estudiante.update({
+            where: {ID_Estudiante: estudiante.ID_Estudiante},
+            data: {
+                Nombre: nombreCandidato,
+                RUT: rutFormateado,
+            },
+        });
+
+        // 2. Resolver prueba por cmid o ID_Prueba de respaldo
+        const pruebaBase = cmid !== undefined
+            ? await obtenerOCrearPruebaCmid({
+                cmid: String(cmid).trim(),
+                idAsignatura: ID_Asignatura,
+            })
+            : await prisma.prueba.findUnique({
+                where: { ID_Prueba: ID_Prueba!},
+                include: {asignatura: true},
+            });
+
+        if (!pruebaBase || !pruebaBase.Activa) {
+            return reply.status(404).send({ error: 'Prueba no encontrada'});
+        }
 
         //2. Verificar que la prueba existe y est[a activa]
         const prueba = await prisma.prueba.findUnique({
-            where: { ID_Prueba },
+            where: { ID_Prueba: pruebaBase.ID_Prueba },
             include: { asignatura: true },
         });
         if (!prueba || !prueba.Activa) {
@@ -66,7 +112,7 @@ export async function sesionesRoutes(app: FastifyInstance) {
         const sesionActiva = await prisma.sesion_Examen.findFirst({
             where: {
                 ID_Estudiante: estudiante.ID_Estudiante,
-                ID_Prueba,
+                ID_Prueba: prueba.ID_Prueba,
                 Estado: { in: ['PENDING', 'INICIADA'] },
             },
         });
@@ -105,7 +151,7 @@ export async function sesionesRoutes(app: FastifyInstance) {
                 Estado: 'PENDING',
                 IP: req.ip,
                 User_Agent: req.headers['user-agent'] || null,
-                ID_Prueba,
+                ID_Prueba: prueba.ID_Prueba,
                 ID_Estudiante: estudiante.ID_Estudiante,
             },
         });
@@ -120,7 +166,9 @@ export async function sesionesRoutes(app: FastifyInstance) {
             ID_Sesion: sesion.ID_Sesion,
             Token_Acceso: sesion.Token_Acceso,
             estudiante: {
-                nombre: estudiante.Nombre,
+                nombre: estudianteActualizado.Nombre,
+                id: estudianteActualizado.ID_Estudiante,
+                rut: estudianteActualizado.RUT,
             },
             prueba: {
                 nombre: prueba.Nombre_Prueba,

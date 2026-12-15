@@ -7,10 +7,10 @@ export const redis = new Redis(REDIS_URL, {
     maxRetriesPerRequest: null,
 });
 
-redis.on('error', (err) => {
+redis.on('error', (err: Error) => {
     console.error('[redis] error:', err.message);
 });
 
-export async function publicarPanel(mesaje: unkown): Promise<void> {
+export async function publicarPanel(mensaje: unknown): Promise<void> {
     await redis.publish(CANAL_PANEL, JSON.stringify(mensaje));
 }
