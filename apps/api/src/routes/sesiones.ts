@@ -208,7 +208,10 @@ export async function sesionesRoutes(app: FastifyInstance) {
                     orderBy: { ID_Sesion: 'desc' },
                 });
 
-                const sesion = existentes[0] ?? null;
+                const sesion =
+                    (attempt != null
+                        ? existentes.find((s) => s.Moodle_Attempt_Id === attempt)
+                        : undefined) ?? existentes[0] ?? null;
 
                 if (sesion) {
                     let horaLimite: Date | null = sesion.Hora_Limite;

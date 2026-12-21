@@ -46,7 +46,7 @@ export async function panelCuestionariosRoutes(app: FastifyInstance) {
                 Duracion_Real: true,
                 Puntaje_Total: true,
                 Nivel_Riesgo: true,
-                estudiante: { select: { Nombre: true } },
+                estudiante: { select: { Nombre: true, RUT: true } },
                 _count: {
                     select: { incidentes: true, grabaciones: true, latidos: true },
                 },
@@ -99,7 +99,7 @@ export async function panelCuestionariosRoutes(app: FastifyInstance) {
                 Consentimiento_Fecha: true,
                 Preflight_OK_En: true,
                 Dispositivos: true,
-                estudiante: { select: { Nombre: true } },
+                estudiante: { select: { Nombre: true, RUT: true } },
                 incidentes: {
                     orderBy: { Tiempo: 'asc' },
                     select: {

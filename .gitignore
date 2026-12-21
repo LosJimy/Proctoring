@@ -15,3 +15,5 @@ respaldo-*.sql
 .env
 **/.env
 respaldo-*.sql
+
+Add-Content .gitignore "`n_basura/"
