@@ -4,11 +4,15 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { authSesion } from "../lib/authSesion.js";
 import { putObjet, storageKey } from "../lib/storage.js";
+import { redis } from '../lib/redis.js';
+import { ChunkQueueService } from "../services/chunkQueue.js";
+
 
 /**
  * Retenci[on por defecto de la evidencia, en d[ias]]
  */
 const DIAS_RETENCION = Number(process.env.RETENCION_DIAS || 50);
+const chunkQueue = new ChunkQueueService(redis);
 
 const CAMPOS = z.object({
     tipoStream: z.enum(['CAMARA', 'PANTALLA']),
@@ -91,6 +95,21 @@ export async function evidenciaRoutes(app: FastifyInstance) {
             },
         });
 
+        /**
+         * Levantamiento ChunkQUEUE
+         */
+
+        const idemopotencyKey = `${tipoStream}:${indiceChunk}:${hash}`;
+
+        await chunkQueue.registerChunk({
+        sessionId: `${sesion.ID_Sesion}:${tipoStream}`,
+        seq: indiceChunk,
+        objectKey: key,
+        idemopotencyKey,
+        isFinal: false,
+        });
+
+
         return reply.status(201).send({
             ID_Grabacion: grabacion.ID_Grabacion,
             Ruta_Video: grabacion.Ruta_Video,
@@ -98,5 +117,6 @@ export async function evidenciaRoutes(app: FastifyInstance) {
             indiceChunk,
             bytes: archivo.length,
         });
+
     });
 }
