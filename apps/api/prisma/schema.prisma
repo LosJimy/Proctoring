@@ -152,30 +152,31 @@ model Prueba {
 // ============================================================
 
 model Sesion_Examen {
-  ID_Sesion     Int      @id @default(autoincrement())
-  Token_Acceso  String   @unique
-  Token_Expira  DateTime
-  Hora_Inicio   DateTime?
-  Hora_Fin      DateTime?
-  Duracion_Real Int?
-  Estado        Estado_Sesion @default(PENDING)
-  Nivel_Riesgo  Nivel_Riesgo  @default(BAJO)
-  Puntaje_Total Int      @default(0)
-  IP            String?
-  User_Agent    String?
-  ID_Prueba     Int
-  ID_Estudiante Int
-  Preflight_Ok  Boolean  @default(false)
-  Preflight_En  DateTime?
+  ID_Sesion       Int           @id @default(autoincrement())
+  Token_Acceso    String        @unique
+  Token_Expira    DateTime
+  Hora_Inicio     DateTime?
+  Hora_Fin        DateTime?
+  Duracion_Real   Int?
+  Estado          Estado_Sesion @default(PENDING)
+  Nivel_Riesgo    Nivel_Riesgo  @default(BAJO)
+  Puntaje_Total   Int           @default(0)
+  IP              String?
+  User_Agent      String?
+  Preflight_Ok    Boolean       @default(false)
+  Preflight_En    DateTime?
   Preflight_Detalle String?
+  ID_Prueba       Int
+  ID_Estudiante   Int
 
-  prueba     Prueba @relation(fields: [ID_Prueba], references: [ID_Prueba], onDelete: Cascade)
+  prueba     Prueba     @relation(fields: [ID_Prueba], references: [ID_Prueba], onDelete: Cascade)
   estudiante Estudiante @relation(fields: [ID_Estudiante], references: [ID_Estudiante], onDelete: Cascade)
 
   grabaciones Grabacion[]
   incidentes  Incidente[]
-  latidos Heartbeat[]
+  latidos     Heartbeat[]
 }
+
 
 model Revision_Incidente {
   ID_Revision  Int      @id @default(autoincrement())

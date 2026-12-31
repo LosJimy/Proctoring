@@ -185,115 +185,6 @@ export async function sesionesRoutes(app: FastifyInstance) {
     });
 
     /*
-     * POST /api/sesiones/iniciar
-     * Pending => preflight => Iniciada
-     */
-    app.post('/api/sesiones/iniciar', { preHandler: authSesion }, async (req, reply) => {
-        const sesionAuth = req.sesion!;
-
-        if (sesionAuth.Estado === 'INICIADA') {
-            return reply.status(409).send({ error: 'La sesion ya fue iniciada' });
-        }
-
-        if (sesionAuth.Estado === 'FINALIZADA') {
-            return reply.status(409).send({ error: 'La sesion ya fue finalizada' });
-        }
-
-        const sesionActual = await prisma.sesion_Examen.findUnique({
-            where: { ID_Sesion: sesionAuth.ID_Sesion },
-            select: {
-                ID_Sesion: true,
-                Estado: true,
-                Preflight_Ok: true,
-                Preflight_En: true,
-                Preflight_Detalle: true,
-                ID_Prueba: true,
-            },
-        });
-
-        if (!sesionActual) {
-            return reply.status(404).send({ error: 'Sesion no encontrada' });
-        }
-
-        if (sesionActual.Estado === 'INICIADA') {
-            return reply.status(409).send({ error: 'La sesion ya fue iniciada' });
-        }
-
-        if (sesionActual.Estado === 'FINALIZADA') {
-            return reply.status(409).send({ error: 'La sesion ya fue finalizada' });
-        }
-
-        const requirePreflight = process.env.REQUIRE_PREFLIGHT !== 'false';
-        if (requirePreflight) {
-            if (!sesionActual.Preflight_Ok || !sesionActual.Preflight_En) {
-                return reply.status(428).send({
-                    error: 'PREFLIGHT_REQUERIDO',
-                    message: 'Debes completar y aprobar el preflight antes de iniciar la sesion',
-                });
-            }
-
-            const maxEdadMs = 30 * 60 * 1000;
-            if (Date.now() - sesionActual.Preflight_En.getTime() > maxEdadMs) {
-                return reply.status(428).send({
-                    error: 'PREFLIGHT_EXPIRADO',
-                    message: 'El chequeo previo caduco; repite el preflight',
-                });
-            }
-        }
-
-        const prueba = await prisma.prueba.findUnique({
-            where: { ID_Prueba: sesionActual.ID_Prueba },
-        });
-
-        if (requirePreflight && prueba?.Requiere_Proctoring !== false) {
-            let detalle: { camaraOk?: boolean; pantallaOk?: boolean; audioOk?: boolean } = {};
-            if (sesionActual.Preflight_Detalle) {
-                try {
-                    detalle = JSON.parse(sesionActual.Preflight_Detalle);
-                } catch {
-                    return reply.status(428).send({
-                        error: 'PREFLIGHT_INVALIDO',
-                        message: 'El detalle del preflight no es valido',
-                    });
-                }
-            }
-
-            let streamsRequeridos: string[] = ['CAMARA', 'PANTALLA'];
-            try {
-                const parsedStreams = JSON.parse(prueba?.Streams_Para_Grabar ?? '["CAMARA","PANTALLA"]');
-                if (Array.isArray(parsedStreams)) {
-                    streamsRequeridos = parsedStreams;
-                }
-            } catch {
-                // Mantiene fallback seguro si el JSON en DB viene malformado
-            }
-
-            if (streamsRequeridos.includes('CAMARA') && detalle.camaraOk !== true) {
-                return reply.status(428).send({ error: 'CAMARA_NO_VERIFICADA' });
-            }
-            if (streamsRequeridos.includes('PANTALLA') && detalle.pantallaOk !== true) {
-                return reply.status(428).send({ error: 'PANTALLA_NO_VERIFICADA' });
-            }
-        }
-
-        const actualizada = await prisma.sesion_Examen.update({
-            where: { ID_Sesion: sesionActual.ID_Sesion },
-            data: {
-                Estado: 'INICIADA',
-                Hora_Inicio: new Date(),
-            },
-        });
-
-        return {
-            ID_Sesion: actualizada.ID_Sesion,
-            Estado: actualizada.Estado,
-            duracion_min: prueba?.Duracion_Min ?? 0,
-            inicio: actualizada.Hora_Inicio,
-        };
-    });
-
-
-    /*
     * POST /api/sesiones/consentimiento
     */
     app.post('/api/sesiones/consentimiento', { preHandler: authSesion }, async (req, reply) => {
@@ -325,6 +216,181 @@ export async function sesionesRoutes(app: FastifyInstance) {
         }
 
         return { Consentimiento: aceptado };
+    });
+
+
+
+    const preflightBodySchema = z.object({
+        camaraOk: z.boolean().optional(),
+        pantallaOk: z.boolean().optional(),
+        audioOk: z.boolean().optional(),
+        camara: z.boolean().optional(),
+        pantalla: z.boolean().optional(),
+        micro: z.boolean().optional(),
+        ok: z.boolean().optional(),
+    });
+
+    /*
+    * POST /api/sesiones/preflight
+    * Reemplaza los campos existentes con el JSON minimo (camara, pantalla, micro, hora)
+    */
+    app.post('/api/sesiones/preflight', { preHandler: authSesion }, async (req, reply) => {
+        const sesion = req.sesion!;
+
+        if (sesion.Estado === 'FINALIZADA') {
+            return reply.status(409).send({ error: 'La sesion ya fue finalizada' });
+        }
+
+        const parsed = preflightBodySchema.safeParse(req.body);
+        if (!parsed.success) {
+            return reply.status(400).send({ error: 'Datos invalidos' });
+        }
+
+        const b = parsed.data;
+        const camara = b.camara ?? b.camaraOk ?? false;
+        const pantalla = b.pantalla ?? b.pantallaOk ?? false;
+        const micro = b.micro ?? b.audioOk ?? false;
+        const ahora = new Date();
+
+        const preflightOk =
+            Boolean(camara && pantalla && micro) && (b.ok ?? true);
+
+        const detalleMinimo = JSON.stringify({
+            camara,
+            pantalla,
+            micro,
+            hora: ahora.toISOString(),
+        });
+
+        const actualizada = await prisma.sesion_Examen.update({
+            where: { ID_Sesion: sesion.ID_Sesion },
+            data: {
+            Preflight_Ok: preflightOk,
+            Preflight_En: ahora,
+            Preflight_Detalle: detalleMinimo,
+            },
+            select: {
+            ID_Sesion: true,
+            Preflight_Ok: true,
+            Preflight_En: true,
+            Preflight_Detalle: true,
+            },
+        });
+
+        return actualizada;
+    });
+
+    /*
+     * POST /api/sesiones/iniciar
+     * Pending => preflight => Iniciada
+     * Exige preflight solo al iniciar por primera
+     */
+    app.post('/api/sesiones/iniciar', { preHandler: authSesion }, async (req, reply) => {
+        const sesionAuth = req.sesion!;
+
+        if (sesionAuth.Estado === 'FINALIZADA') {
+            return reply.status(409).send({ error: 'La sesion ya fue finalizada' });
+        }
+
+        const sesionActual = await prisma.sesion_Examen.findUnique({
+            where: { ID_Sesion: sesionAuth.ID_Sesion },
+            select: {
+            ID_Sesion: true,
+            ID_Prueba: true,
+            Estado: true,
+            Hora_Inicio: true,
+            Preflight_Ok: true,
+            Preflight_En: true,
+            Preflight_Detalle: true,
+            },
+        });
+
+        if (!sesionActual) {
+            return reply.status(404).send({ error: 'Sesion no encontrada' });
+        }
+
+        if (sesionActual.Estado === 'FINALIZADA') {
+            return reply.status(409).send({ error: 'La sesion ya fue finalizada' });
+        }
+
+        const prueba = await prisma.prueba.findUnique({
+            where: { ID_Prueba: sesionActual.ID_Prueba },
+        });
+
+        // Reanudacion: ya tiene Hora_Inicio o ya fue iniciada -> no exigir preflight de nuevo
+        const esPrimeraVez = !sesionActual.Hora_Inicio && sesionActual.Estado !== 'INICIADA';
+        const requirePreflight = process.env.REQUIRE_PREFLIGHT !== 'false';
+
+        if (esPrimeraVez && requirePreflight) {
+            if (!sesionActual.Preflight_Ok || !sesionActual.Preflight_En) {
+            return reply.status(428).send({
+                error: 'PREFLIGHT_REQUERIDO',
+                message: 'Debes completar y aprobar el preflight antes de iniciar la sesion',
+            });
+            }
+
+            const maxEdadMs = 30 * 60 * 1000;
+            if (Date.now() - sesionActual.Preflight_En.getTime() > maxEdadMs) {
+            return reply.status(428).send({
+                error: 'PREFLIGHT_EXPIRADO',
+                message: 'El chequeo previo caduco; repite el preflight',
+            });
+            }
+
+            if (prueba?.Requiere_Proctoring !== false) {
+            let detalle: { camara?: boolean; pantalla?: boolean; micro?: boolean } = {};
+            if (sesionActual.Preflight_Detalle) {
+                try {
+                detalle = JSON.parse(sesionActual.Preflight_Detalle);
+                } catch {
+                return reply.status(428).send({ error: 'PREFLIGHT_INVALIDO' });
+                }
+            }
+
+            let streams: string[] = ['CAMARA', 'PANTALLA'];
+            try {
+                const parsedStreams = JSON.parse(prueba?.Streams_Para_Grabar ?? '["CAMARA","PANTALLA"]');
+                if (Array.isArray(parsedStreams)) streams = parsedStreams;
+            } catch {
+                // Mantiene fallback seguro
+            }
+
+                if (streams.includes('CAMARA') && detalle.camara !== true) {
+                    return reply.status(428).send({ error: 'CAMARA_NO_VERIFICADA' });
+                }
+                if (streams.includes('PANTALLA') && detalle.pantalla !== true) {
+                    return reply.status(428).send({ error: 'PANTALLA_NO_VERIFICADA' });
+                }
+                if ((streams.includes('MICRO') || streams.includes('AUDIO')) && detalle.micro !== true) {
+                    return reply.status(428).send({ error: 'MICRO_NO_VERIFICADO' });
+                }
+            }
+        }
+
+        const horaInicio = sesionActual.Hora_Inicio ?? new Date();
+
+        const actualizada =
+            sesionActual.Estado === 'INICIADA'
+            ? {
+                ID_Sesion: sesionActual.ID_Sesion,
+                Estado: sesionActual.Estado,
+                Hora_Inicio: horaInicio,
+                }
+            : await prisma.sesion_Examen.update({
+                where: { ID_Sesion: sesionActual.ID_Sesion },
+                data: {
+                    Estado: 'INICIADA',
+                    Hora_Inicio: horaInicio,
+                },
+            });
+
+        return {
+            ID_Sesion: actualizada.ID_Sesion,
+            Estado: actualizada.Estado,
+            duracion_min: prueba?.Duracion_Min ?? 0,
+            inicio: actualizada.Hora_Inicio,
+            reanudada: !esPrimeraVez,
+        };
     });
 
     /*
@@ -387,63 +453,6 @@ export async function sesionesRoutes(app: FastifyInstance) {
             Duracion_Real: actualizada.Duracion_Real,
             Nivel_Riesgo: actualizada.Nivel_Riesgo,
             Puntaje_Total: actualizada.Puntaje_Total,
-        };
-    });
-
-    /**
-     * POST /api/sesiones/preflight
-     */
-
-    app.post('/api/sesiones/preflight', { preHandler: authSesion }, async (req, reply) => {
-        const sesion = req.sesion!;
-
-        if (sesion.Estado === 'FINALIZADA') {
-            return reply.status(409).send({ error: 'La sesion ya fue finalizada' });
-        }
-
-        const schema = z.object({
-            ok: z.boolean().optional(),
-            camaraOk: z.boolean().default(false),
-            pantallaOk: z.boolean().default(false),
-            audioOk: z.boolean().default(false),
-            observaciones: z.string().max(500).optional(),
-            detalle: z.record(z.string(), z.unknown()).optional(),
-        });
-
-        const parsed = schema.safeParse(req.body ?? {});
-        if (!parsed.success) {
-            return reply.status(400).send({
-                error: 'Datos invalidos',
-                detalle: parsed.error.flatten().fieldErrors,
-            });
-        }
-
-        const { ok, camaraOk, pantallaOk, audioOk, observaciones, detalle } = parsed.data;
-        const preflightOk = ok ?? (camaraOk && pantallaOk && audioOk);
-        const ahora = new Date();
-
-        const detalleJson = JSON.stringify({
-            camaraOk,
-            pantallaOk,
-            audioOk,
-            observaciones: observaciones ?? null,
-            ...(detalle ? { extra: detalle } : {}),
-        });
-
-        const actualizada = await prisma.sesion_Examen.update({
-            where: { ID_Sesion: sesion.ID_Sesion },
-            data: {
-                Preflight_Ok: preflightOk,
-                Preflight_En: ahora,
-                Preflight_Detalle: detalleJson,
-            },
-        });
-
-        return {
-            ID_Sesion: actualizada.ID_Sesion,
-            Preflight_Ok: actualizada.Preflight_Ok,
-            Preflight_En: actualizada.Preflight_En,
-            Preflight_Detalle: actualizada.Preflight_Detalle,
         };
     });
 }
