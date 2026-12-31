@@ -165,6 +165,9 @@ model Sesion_Examen {
   User_Agent    String?
   ID_Prueba     Int
   ID_Estudiante Int
+  Preflight_Ok  Boolean  @default(false)
+  Preflight_En  DateTime?
+  Preflight_Detalle String?
 
   prueba     Prueba @relation(fields: [ID_Prueba], references: [ID_Prueba], onDelete: Cascade)
   estudiante Estudiante @relation(fields: [ID_Estudiante], references: [ID_Estudiante], onDelete: Cascade)
