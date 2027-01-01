@@ -69,6 +69,18 @@ export class ProveedorMoodle implements ProveedorToken {
         };
 
         //Moodle confirma la identidad / nosotros guardamos identdada
+        const envCarrera = Number(process.env.MOODLE_DEFAULT_CARRERA_ID);
+        let idCarrera = Number.isInteger(envCarrera) && envCarrera > 0 ? envCarrera : null;
+        if (!idCarrera) {
+            const carreraBase = await prisma.carrera.findFirst({
+                select: { ID_Carrera: true },
+                orderBy: { ID_Carrera: 'asc' },
+            });
+            if (!carreraBase) {
+                throw new Error('NO_HAY_CARRERA_CONFIGURADA');
+            }
+            idCarrera = carreraBase.ID_Carrera;
+        }
 
         const estudiante = await prisma.estudiante.upsert({
             where: { Token_Moodle: data.user_id},
@@ -82,6 +94,7 @@ export class ProveedorMoodle implements ProveedorToken {
                 Nombre: data.fullname || "Estudiante Moodle",
                 Consentimiento: false,
                 Consentimiento_Fecha: null,
+                carrera: {connect: {ID_Carrera: idCarrera}},
             },
             select: {
                 ID_Estudiante: true,

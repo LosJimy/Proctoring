@@ -1,4 +1,4 @@
-import Redis from "ioredis";
+import {RedisClient} from "../lib/redis.js";
 
 export interface ChunkRecord {
     seq: number;
@@ -10,7 +10,7 @@ export interface ChunkRecord {
 export class ChunkQueueService{
     private readonly ttlSeconds = 60 * 60 * 24; //24 hr de ventana
 
-    constructor(private readonly redis: Redis) {}
+    constructor(private readonly redis: RedisClient) {}
 
     private keys(sessionId: string) {
         return {
@@ -96,7 +96,7 @@ export class ChunkQueueService{
         ]);
 
         const expectedTotal = meta.expectedTotalChinks ? Number(meta.expectedTotalChinks): null;
-        const receivedSeqs = rawSeqs.map(Number).sort((a,b) => a - b);
+        const receivedSeqs = rawSeqs.map(Number).sort((a: number,b: number) => a - b);
 
         let missingSeqs:number[] =[];
         if(expectedTotal !== null){

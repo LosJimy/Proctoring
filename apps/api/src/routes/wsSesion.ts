@@ -77,7 +77,8 @@ function cerrarConError(ws: WSMinimo, codigo: string): void {
 export async function wsSesionRoutes(app: FastifyInstance) {
     app.get('/ws/sesion/:id', { websocket: true }, (socket, req) => {
         const ws = socket as unknown as WSMinimo;
-        const idSesionParam = Number(String(req.params.id));
+        const { id } = req.params as {id? : string};
+        const idSesionParam = Number(String(id ?? ""));
 
         //Oirgne permitido (evita que otra pag se conecte)
         const origin = req.headers.origin;
